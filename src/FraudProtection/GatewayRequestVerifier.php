@@ -147,21 +147,74 @@ class GatewayRequestVerifier {
 				$session_id_sent = array_key_exists( SessionVerifier::SESSION_ID_FIELD, $_POST );
 				// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce verification is the caller's responsibility. Strings are unslashed and sanitized below.
 				$session_id_error = is_string( $_POST[ SessionIdError::FIELD ] ?? null ) ? wp_unslash( $_POST[ SessionIdError::FIELD ] ) : null;
+				$request_data     = self::add_session_id_error( $request_data, $session_id_sent, $session_id_error );
 			} else {
-				$body             = $this->get_json_body();
-				$session_id       = $body[ SessionVerifier::SESSION_ID_FIELD ] ?? '';
-				$session_id_sent  = array_key_exists( SessionVerifier::SESSION_ID_FIELD, $body );
-				$session_id_error = $body[ SessionIdError::FIELD ] ?? null;
-			}
-
-			if ( is_string( $session_id_error ) ) {
-				$request_data[ SessionIdError::FIELD ] = sanitize_key( $session_id_error );
-			} elseif ( ! $session_id_sent ) {
-				// The plugin's scripts always send the session ID or the reason it is missing, so they did not handle this request.
-				$request_data[ SessionIdError::FIELD ] = SessionIdError::NOT_SUBMITTED;
+				return $this->verify_compatibility_request( $source, $gateway_id, $payment_data, $this->get_json_body(), $order_id );
 			}
 		}
 
+		return $this->verify( $source, $gateway_id, $order_id, $session_id, $request_data );
+	}
+
+	/**
+	 * Verify a request of a compatibility layer whose body the gateway already decoded.
+	 *
+	 * Reads the session ID, and the reason the browser reports for a missing one, from the
+	 * top level of `$request_body`, as {@see verify_request()} does from a JSON body. For a
+	 * gateway that decodes a JSON body sent without the JSON content type.
+	 *
+	 * @internal
+	 *
+	 * @param string $source       Stable ASCII identifier of the request, as for {@see verify_request()}.
+	 * @param string $gateway_id   ID of the gateway the request pays with.
+	 * @param array  $payment_data Gateway fields that describe the payment instrument.
+	 * @param array  $request_body The decoded request body.
+	 * @param int    $order_id     The WooCommerce order the request pays for, or 0 before the order exists.
+	 * @return VerifiedRequest The decision, which the submission that completes the attempt can reuse.
+	 */
+	public function verify_compatibility_request( string $source, string $gateway_id, array $payment_data, array $request_body, int $order_id = 0 ): VerifiedRequest {
+		$request_data = self::add_session_id_error(
+			array(
+				'payment_method' => $gateway_id,
+				'payment_data'   => $payment_data,
+			),
+			array_key_exists( SessionVerifier::SESSION_ID_FIELD, $request_body ),
+			$request_body[ SessionIdError::FIELD ] ?? null
+		);
+
+		return $this->verify( $source, $gateway_id, $order_id, $request_body[ SessionVerifier::SESSION_ID_FIELD ] ?? '', $request_data );
+	}
+
+	/**
+	 * Add the reason for a missing session ID to the verification's request data.
+	 *
+	 * @param array $request_data     Request data with payment_method and payment_data.
+	 * @param bool  $session_id_sent  Whether the request carries the session ID field.
+	 * @param mixed $session_id_error The reason the browser reports for a missing session ID.
+	 * @return array The request data.
+	 */
+	private static function add_session_id_error( array $request_data, bool $session_id_sent, mixed $session_id_error ): array {
+		if ( is_string( $session_id_error ) ) {
+			$request_data[ SessionIdError::FIELD ] = sanitize_key( $session_id_error );
+		} elseif ( ! $session_id_sent ) {
+			// The plugin's scripts always send the session ID or the reason it is missing, so they did not handle this request.
+			$request_data[ SessionIdError::FIELD ] = SessionIdError::NOT_SUBMITTED;
+		}
+
+		return $request_data;
+	}
+
+	/**
+	 * Verify a request and prepare its decision for reuse.
+	 *
+	 * @param string $source       Stable ASCII identifier of the request.
+	 * @param string $gateway_id   ID of the gateway the request pays with.
+	 * @param int    $order_id     The WooCommerce order the request pays for, or 0.
+	 * @param mixed  $session_id   The session ID the browser sent.
+	 * @param array  $request_data Request data for the verification.
+	 * @return VerifiedRequest The decision, which the submission that completes the attempt can reuse.
+	 */
+	private function verify( string $source, string $gateway_id, int $order_id, mixed $session_id, array $request_data ): VerifiedRequest {
 		$decision            = $this->session_verifier->verify_session( $session_id, $source, $order_id, $request_data );
 		$verified_session_id = $this->session_verifier->last_verified_session_id();
 		// The skip filter receives the bounded source, so the record keeps the same value.
@@ -195,8 +248,10 @@ class GatewayRequestVerifier {
 	 *
 	 * Call it once while your plugin loads. Before the plugin verifies a checkout, Pay for order
 	 * or payment-method submission paid with a gateway that `$gateway_id` matches, it calls
-	 * `$reference_reader` with the submission's payment data, its full request data and its
-	 * verification source. Return the reference that the submission carries, or an empty string.
+	 * `$reference_reader` with the submission's payment data, its full request data, its
+	 * verification source, and the source of the request whose decision is kept. Return the
+	 * reference that the submission carries, or an empty string, for example to keep the decision
+	 * of one kind of request from a kind of submission that it does not complete.
 	 * When it matches the reference passed to the last {@see VerifiedRequest::reuse_decision_for()}
 	 * call for a gateway that `$gateway_id` matches, and the cart items have not changed since, the
 	 * submission reuses that decision instead of being verified, and the decision is used up. A
@@ -209,7 +264,7 @@ class GatewayRequestVerifier {
 	 * A later call with the same `$gateway_id` replaces the reader.
 	 *
 	 * @param string   $gateway_id       ID of the gateway, as in the submission's payment method, or a prefix followed by `*`.
-	 * @param callable $reference_reader Receives `array $payment_data, array $request_data, string $source` and returns the reference as a string.
+	 * @param callable $reference_reader Receives `array $payment_data, array $request_data, string $source, string $kept_source` and returns the reference as a string.
 	 *
 	 * @since 0.4.0
 	 */
@@ -336,7 +391,7 @@ class GatewayRequestVerifier {
 			}
 
 			$payment_data = is_array( $request_data['payment_data'] ?? null ) ? $request_data['payment_data'] : array();
-			$reference    = $reference_reader['reader']( $payment_data, $request_data, $source );
+			$reference    = $reference_reader['reader']( $payment_data, $request_data, $source, $record['source'] );
 			if ( ! is_string( $reference ) || '' === $reference || ! hash_equals( $record['reference'], $reference ) ) {
 				return $supplied_decision;
 			}
@@ -365,6 +420,58 @@ class GatewayRequestVerifier {
 			);
 
 			return $supplied_decision;
+		}
+	}
+
+	/**
+	 * Store the session ID of a kept decision on an order that the gateway creates and pays itself.
+	 *
+	 * For an order that your plugin creates from the cart and pays without a WooCommerce checkout,
+	 * Pay for order or payment-method submission, such as one placed directly from a payment
+	 * button. When `$reference` matches the reference passed to the last
+	 * {@see VerifiedRequest::reuse_decision_for()} call for a gateway that `$gateway_id` matches,
+	 * the session ID of that verification is stored on the order, as it is for an order whose
+	 * submission reuses the decision, so the order is linked to the verification of its attempt.
+	 *
+	 * It doesn't apply the decision, which your plugin enforced when it verified the request, and
+	 * the decision stays kept for a submission that completes the same attempt later, such as the
+	 * Pay for order submission of that order.
+	 *
+	 * @param string    $gateway_id ID of the gateway the order is paid with.
+	 * @param string    $reference  The reference your server created when it verified the request, such as the ID of the order at your payment provider.
+	 * @param \WC_Order $order      The order your plugin created.
+	 * @return bool Whether the session ID was stored on the order.
+	 *
+	 * @since 0.4.0
+	 */
+	public function store_session_id_on_order( string $gateway_id, string $reference, \WC_Order $order ): bool {
+		try {
+			if ( '' === $reference || ! function_exists( 'WC' ) || ! WC()->session ) {
+				return false;
+			}
+
+			$record = $this->validate_record( $this->get_reusable_decisions()[ $this->get_record_key( $gateway_id ) ] ?? null );
+			if ( null === $record || ! hash_equals( $record['reference'], $reference ) ) {
+				return false;
+			}
+
+			$this->session_verifier->persist_verified_session_id_to_order( $record['session_id'], $order );
+
+			return true;
+		} catch ( \Throwable $e ) {
+			FraudProtectionController::log(
+				'warning',
+				'Storing the session ID of a kept request decision on an order failed; the order will have no stored session',
+				array(
+					'payment_type'      => $gateway_id,
+					'order_id'          => $order->get_id(),
+					'exception_class'   => $e::class,
+					'exception_message' => $e->getMessage(),
+				),
+				true
+			);
+
+			return false;
 		}
 	}
 

@@ -9,10 +9,12 @@ namespace Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat;
 
 use Automattic\WooCommerce\FraudProtection\BlockedSessionMessage;
 use Automattic\WooCommerce\FraudProtection\FraudProtectionFeature;
+use Automattic\WooCommerce\FraudProtection\GatewayRequestVerifier;
 use Automattic\WooCommerce\FraudProtection\MessageContext;
 use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
 use Automattic\WooCommerce\FraudProtection\SessionVerifier;
 use Automattic\WooCommerce\FraudProtection\SessionIdNormalizer;
+use Automattic\WooCommerce\FraudProtection\VerifiedRequest;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\FraudProtectionController;
 use WooCommerce\PayPalCommerce\PPCP;
 
@@ -22,6 +24,15 @@ defined( 'ABSPATH' ) || exit;
  * Integrates Blackbox fraud protection into PayPal Payments express checkout flows.
  *
  * Verifies protected PayPal requests and blocks their transport when required.
+ *
+ * Create-order and vault-order requests are verified through {@see GatewayRequestVerifier},
+ * as PayPal Payments itself would: the decision is kept with the ID of the PayPal order that
+ * the request creates, and a compatibility reference reader lets the checkout, Pay for order or
+ * Subscriptions change-payment-method submission that completes that PayPal order reuse it. When
+ * PayPal Payments creates and pays the WooCommerce order itself, the session ID of that
+ * decision is stored on the order. Setup-token requests keep their decision in
+ * {@see PayPalDecisionReuse}.
+ *
  * Stands aside once the main PayPal gateway declares `fraud_protection_checkout`, except
  * for setup-token requests, which also need `fraud_protection_add_payment_method`.
  */
@@ -31,6 +42,41 @@ class PayPalCompat {
 	 * Main PayPal Payments gateway ID, asked for the native-support declaration.
 	 */
 	public const MAIN_GATEWAY_ID = 'ppcp-gateway';
+
+	/**
+	 * Create-order verification source.
+	 */
+	public const ORDER_CREATION_SOURCE = 'paypal_express_order_creation';
+
+	/**
+	 * Setup-token verification source.
+	 */
+	public const SETUP_TOKEN_CREATION_SOURCE = 'paypal_setup_token_creation';
+
+	/**
+	 * Vault-order verification source.
+	 */
+	public const VAULT_ORDER_CREATION_SOURCE = 'paypal_vault_order_creation';
+
+	/**
+	 * Prefix of the IDs of all PayPal Payments gateways.
+	 */
+	private const GATEWAY_ID_PREFIX = 'ppcp-';
+
+	/**
+	 * Pattern of the IDs of all PayPal Payments gateways, which share one kept decision.
+	 */
+	private const GATEWAY_ID_PATTERN = self::GATEWAY_ID_PREFIX . '*';
+
+	/**
+	 * Verification sources of the submissions that complete a PayPal order.
+	 */
+	private const ORDER_COMPLETION_SOURCES = array( 'shortcode_checkout', 'blocks_checkout', 'pay_for_order' );
+
+	/**
+	 * Verification source of the Subscriptions change-payment-method submission, which completes a vault order too.
+	 */
+	private const CHANGE_PAYMENT_METHOD_SOURCE = 'subscriptions_change_payment';
 
 	/**
 	 * Native gateway support lookup.
@@ -61,49 +107,52 @@ class PayPalCompat {
 	private SessionIdNormalizer $session_id_normalizer;
 
 	/**
-	 * PayPal decision reuse service.
+	 * PayPal setup-token decision reuse service.
 	 *
 	 * @var PayPalDecisionReuse
 	 */
 	private PayPalDecisionReuse $decision_reuse;
 
 	/**
-	 * The session ID this request's order verification recorded, if any.
+	 * Gateway request verifier.
 	 *
-	 * @var string
+	 * @var GatewayRequestVerifier
 	 */
-	private string $session_recorded_this_request = '';
+	private GatewayRequestVerifier $gateway_request_verifier;
 
 	/**
-	 * The origin of this request's order verification.
+	 * The verification of this request's create-order or vault-order request, until PayPal creates its order.
 	 *
-	 * @var string
+	 * @var VerifiedRequest|null
 	 */
-	private string $origin_recorded_this_request = '';
+	private ?VerifiedRequest $order_verification = null;
 
 	/**
 	 * Initialize with dependencies.
 	 *
 	 * @internal
 	 *
-	 * @param SessionVerifier       $session_verifier        The session verifier instance.
-	 * @param BlockedSessionMessage $blocked_session_message The blocked-session message generator.
-	 * @param SessionIdNormalizer   $session_id_normalizer    The session ID normalizer.
-	 * @param PayPalDecisionReuse   $decision_reuse           The PayPal decision reuse service.
-	 * @param GatewayNativeSupport  $native_support           Native gateway support lookup.
+	 * @param SessionVerifier        $session_verifier         The session verifier instance.
+	 * @param BlockedSessionMessage  $blocked_session_message  The blocked-session message generator.
+	 * @param SessionIdNormalizer    $session_id_normalizer    The session ID normalizer.
+	 * @param PayPalDecisionReuse    $decision_reuse           The PayPal setup-token decision reuse service.
+	 * @param GatewayNativeSupport   $native_support           Native gateway support lookup.
+	 * @param GatewayRequestVerifier $gateway_request_verifier The gateway request verifier.
 	 */
 	final public function init(
 		SessionVerifier $session_verifier,
 		BlockedSessionMessage $blocked_session_message,
 		SessionIdNormalizer $session_id_normalizer,
 		PayPalDecisionReuse $decision_reuse,
-		GatewayNativeSupport $native_support
+		GatewayNativeSupport $native_support,
+		GatewayRequestVerifier $gateway_request_verifier
 	): void {
-		$this->session_verifier        = $session_verifier;
-		$this->blocked_session_message = $blocked_session_message;
-		$this->session_id_normalizer   = $session_id_normalizer;
-		$this->decision_reuse          = $decision_reuse;
-		$this->native_support          = $native_support;
+		$this->session_verifier         = $session_verifier;
+		$this->blocked_session_message  = $blocked_session_message;
+		$this->session_id_normalizer    = $session_id_normalizer;
+		$this->decision_reuse           = $decision_reuse;
+		$this->native_support           = $native_support;
+		$this->gateway_request_verifier = $gateway_request_verifier;
 	}
 
 	/**
@@ -117,7 +166,7 @@ class PayPalCompat {
 	 * @return string[] The {@see FraudProtectionFeature} values.
 	 */
 	public static function get_features_for_origin( string $origin ): array {
-		return PayPalDecisionReuse::SETUP_TOKEN_CREATION_SOURCE === $origin
+		return self::SETUP_TOKEN_CREATION_SOURCE === $origin
 			? array( FraudProtectionFeature::CHECKOUT, FraudProtectionFeature::ADD_PAYMENT_METHOD )
 			: array( FraudProtectionFeature::CHECKOUT );
 	}
@@ -148,15 +197,20 @@ class PayPalCompat {
 		add_action( 'woocommerce_paypal_payments_paypal_order_created', array( $this, 'associate_paypal_order_with_verification' ) );
 		add_action( 'woocommerce_paypal_payments_woocommerce_order_created_from_cart', array( $this, 'persist_session_id_to_wc_order' ) );
 		add_filter( 'ppcp_request_args', array( $this, 'verify_protected_paypal_request' ), 10, 2 );
+
+		$this->gateway_request_verifier->register_compatibility_reference_reader(
+			self::GATEWAY_ID_PATTERN,
+			array( FraudProtectionFeature::CHECKOUT ),
+			array( $this, 'read_paypal_order_id' ),
+			self::MAIN_GATEWAY_ID
+		);
 	}
 
 	/**
 	 * Verify the session and block the PayPal CreateOrder request if needed.
 	 *
 	 * Runs on `woocommerce_paypal_payments_create_order_request_started`. On
-	 * BLOCK it responds and terminates via wp_send_json_error(), so the record is
-	 * written first: the blocked attempt is the one whose verdict must outlive
-	 * its request.
+	 * BLOCK it responds and terminates via wp_send_json_error().
 	 *
 	 * @internal
 	 *
@@ -164,39 +218,48 @@ class PayPalCompat {
 	 * @return void
 	 */
 	public function verify_and_block_create_order( $data ): void {
-		if ( $this->is_native( PayPalDecisionReuse::ORDER_CREATION_SOURCE ) ) {
+		if ( $this->is_native( self::ORDER_CREATION_SOURCE ) ) {
 			return;
 		}
 
-		$request_data         = is_array( $data ) ? $this->prepare_create_order_payment_data( $data ) : array();
-		$submitted_session_id = $request_data[ SessionVerifier::SESSION_ID_FIELD ] ?? '';
-		$can_store_result     = '' !== $this->session_id_normalizer->normalize_stored( $submitted_session_id );
+		$data = is_array( $data ) ? $data : array();
 
-		$this->verify_and_block_paypal_request( $request_data, PayPalDecisionReuse::ORDER_CREATION_SOURCE, $can_store_result );
+		$this->verify_and_block_order_request(
+			self::ORDER_CREATION_SOURCE,
+			$this->get_create_order_gateway_id( $data ),
+			$this->get_create_order_payment_data( $data ),
+			$data
+		);
 	}
 
 	/**
-	 * Make PayPal create-order funding data available to payment resolution.
+	 * Get the PayPal gateway that a create-order request pays with.
 	 *
 	 * @param array $data PayPal create-order data.
-	 * @return array Verification data.
+	 * @return string The requested PayPal gateway, or the main gateway, as on product and cart pages.
 	 */
-	private function prepare_create_order_payment_data( array $data ): array {
-		if ( ! array_key_exists( 'funding_source', $data ) ) {
-			return $data;
+	private function get_create_order_gateway_id( array $data ): string {
+		$payment_method = $data['payment_method'] ?? null;
+
+		return is_string( $payment_method ) && str_starts_with( $payment_method, self::GATEWAY_ID_PREFIX )
+			? $payment_method
+			: self::MAIN_GATEWAY_ID;
+	}
+
+	/**
+	 * Get the payment data of a create-order request, with its top-level funding source.
+	 *
+	 * @param array $data PayPal create-order data.
+	 * @return array Payment data for verification.
+	 */
+	private function get_create_order_payment_data( array $data ): array {
+		$payment_data = is_array( $data['payment_data'] ?? null ) ? $data['payment_data'] : array();
+
+		if ( array_key_exists( 'funding_source', $data ) && ! array_key_exists( 'funding_source', $payment_data ) ) {
+			$payment_data['funding_source'] = $data['funding_source'];
 		}
 
-		if ( ! array_key_exists( 'payment_data', $data ) ) {
-			$data['payment_data'] = array();
-		}
-
-		if ( ! is_array( $data['payment_data'] ) || array_key_exists( 'funding_source', $data['payment_data'] ) ) {
-			return $data;
-		}
-
-		$data['payment_data']['funding_source'] = $data['funding_source'];
-
-		return $data;
+		return $payment_data;
 	}
 
 	/**
@@ -217,12 +280,10 @@ class PayPalCompat {
 			return $args;
 		}
 
-		$data             = array();
-		$can_store_result = false;
+		// A request whose data can't be read is verified as one that sent no reason for a missing session ID.
+		$data = array( SessionVerifier::SESSION_ID_FIELD => '' );
 		try {
-			$data                 = $this->read_protected_request_data( $origin );
-			$submitted_session_id = $data[ SessionVerifier::SESSION_ID_FIELD ] ?? '';
-			$can_store_result     = '' !== $this->session_id_normalizer->normalize_stored( $submitted_session_id );
+			$data = $this->read_protected_request_data( $origin );
 		} catch ( \Throwable $e ) {
 			FraudProtectionController::log(
 				'warning',
@@ -236,7 +297,11 @@ class PayPalCompat {
 			);
 		}
 
-		$this->verify_and_block_paypal_request( $data, $origin, $can_store_result );
+		if ( self::SETUP_TOKEN_CREATION_SOURCE === $origin ) {
+			$this->verify_and_block_setup_token_request( $data );
+		} else {
+			$this->verify_and_block_order_request( $origin, self::MAIN_GATEWAY_ID, array(), $data );
+		}
 
 		return $args;
 	}
@@ -255,8 +320,8 @@ class PayPalCompat {
 		}
 
 		$endpoints = array(
-			PayPalDecisionReuse::SETUP_TOKEN_CREATION_SOURCE => 'ppc-create-setup-token',
-			PayPalDecisionReuse::VAULT_ORDER_CREATION_SOURCE => 'ppc-vault-create-order',
+			self::SETUP_TOKEN_CREATION_SOURCE => 'ppc-create-setup-token',
+			self::VAULT_ORDER_CREATION_SOURCE => 'ppc-vault-create-order',
 		);
 		if ( ! isset( $endpoints[ $origin ] ) ) {
 			throw new \UnexpectedValueException( 'Unsupported PayPal request origin.' );
@@ -271,7 +336,9 @@ class PayPalCompat {
 	}
 
 	/**
-	 * Associate the PayPal order just created with this request's verification.
+	 * Keep the decision of this request's order verification for the PayPal order just created.
+	 *
+	 * Only the first PayPal order that the request creates is the one its verification was for.
 	 *
 	 * @internal
 	 *
@@ -279,21 +346,26 @@ class PayPalCompat {
 	 * @return void
 	 */
 	public function associate_paypal_order_with_verification( $order ): void {
-		if ( $this->is_native( PayPalDecisionReuse::ORDER_CREATION_SOURCE ) ) {
+		if ( $this->is_native( self::ORDER_CREATION_SOURCE ) ) {
 			return;
 		}
 
-		$session_id = $this->session_recorded_this_request;
-		$origin     = $this->origin_recorded_this_request;
+		$verification             = $this->order_verification;
+		$this->order_verification = null;
+		if ( null === $verification ) {
+			return;
+		}
 
-		$this->session_recorded_this_request = '';
-		$this->origin_recorded_this_request  = '';
-
-		$this->decision_reuse->associate_created_order( $order, $session_id, $origin );
+		$paypal_order_id = $this->read_paypal_order_entity_id( $order, 'woocommerce_paypal_payments_paypal_order_created' );
+		if ( '' !== $paypal_order_id ) {
+			$verification->reuse_decision_for( $paypal_order_id );
+		}
 	}
 
 	/**
-	 * Persist the direct Express verification session ID on the final WC order.
+	 * Store the session ID of the PayPal order's verification on the WooCommerce order PayPal Payments created from the cart.
+	 *
+	 * PayPal Payments creates and pays this order itself, without a WooCommerce submission.
 	 *
 	 * @internal
 	 *
@@ -301,50 +373,141 @@ class PayPalCompat {
 	 * @return void
 	 */
 	public function persist_session_id_to_wc_order( $order ): void {
-		if ( ! $order instanceof \WC_Order || $this->is_native( PayPalDecisionReuse::ORDER_CREATION_SOURCE ) ) {
+		if ( ! $order instanceof \WC_Order || $this->is_native( self::ORDER_CREATION_SOURCE ) ) {
 			return;
 		}
 
-		$session_id = $this->decision_reuse->get_order_creation_session_id();
-		if ( '' === $session_id ) {
+		$paypal_order_id = $this->paypal_order_id_in_session();
+		if ( '' === $paypal_order_id ) {
 			return;
+		}
+
+		$payment_method = $order->get_payment_method();
+		$gateway_id     = str_starts_with( $payment_method, self::GATEWAY_ID_PREFIX ) ? $payment_method : self::MAIN_GATEWAY_ID;
+		$this->gateway_request_verifier->store_session_id_on_order( $gateway_id, $paypal_order_id, $order );
+	}
+
+	/**
+	 * Read the ID of the PayPal order that a submission completes.
+	 *
+	 * The submission names the order in its payment data, or PayPal Payments keeps the approved
+	 * order in the WooCommerce session. A decision kept for a vault order also reaches the
+	 * Subscriptions change-payment-method submission.
+	 *
+	 * @internal
+	 *
+	 * @param array  $payment_data Payment data of the submission.
+	 * @param array  $request_data Request data of the submission.
+	 * @param string $source       Verification source of the submission.
+	 * @param string $kept_source  Verification source of the request whose decision is kept.
+	 * @return string The PayPal order ID, or an empty string.
+	 */
+	public function read_paypal_order_id( array $payment_data, array $request_data, string $source, string $kept_source = '' ): string {
+		$completion_sources = self::VAULT_ORDER_CREATION_SOURCE === $kept_source
+			? array_merge( self::ORDER_COMPLETION_SOURCES, array( self::CHANGE_PAYMENT_METHOD_SOURCE ) )
+			: self::ORDER_COMPLETION_SOURCES;
+		if ( ! in_array( $source, $completion_sources, true ) ) {
+			return '';
+		}
+
+		$submitted_order_id = $payment_data['paypal_order_id'] ?? null;
+		if ( is_string( $submitted_order_id ) && '' !== $submitted_order_id ) {
+			return $submitted_order_id;
+		}
+
+		return $this->paypal_order_id_in_session();
+	}
+
+	/**
+	 * Get the ID of the approved PayPal order in the WooCommerce session.
+	 *
+	 * PayPal Payments keeps its order entity under the 'ppcp' session key.
+	 *
+	 * @return string The order ID, or an empty string.
+	 */
+	private function paypal_order_id_in_session(): string {
+		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
+			return '';
+		}
+
+		$ppcp_session = WC()->session->get( 'ppcp' );
+
+		return is_array( $ppcp_session ) ? $this->read_paypal_order_entity_id( $ppcp_session['order'] ?? null, 'ppcp_session_order' ) : '';
+	}
+
+	/**
+	 * Read the ID of a PayPal order entity, which is PayPal Payments' object.
+	 *
+	 * @param mixed  $order PayPal order entity.
+	 * @param string $hook  Where the entity comes from, for the log.
+	 * @return string The order ID, or an empty string.
+	 */
+	private function read_paypal_order_entity_id( $order, string $hook ): string {
+		if ( ! is_object( $order ) || ! method_exists( $order, 'id' ) ) {
+			return '';
 		}
 
 		try {
-			$this->session_verifier->persist_verified_session_id_to_order( $session_id, $order );
+			$order_id = $order->id();
 		} catch ( \Throwable $e ) {
 			FraudProtectionController::log(
 				'warning',
-				'Persisting the direct PayPal order verification session failed; the order will have no stored session',
+				'Reading the PayPal order ID threw; the order is not linked to its verification',
 				array(
-					'event_source'      => PayPalDecisionReuse::ORDER_CREATION_SOURCE,
+					'hook'              => $hook,
 					'exception_class'   => $e::class,
 					'exception_message' => $e->getMessage(),
 				),
 				true
 			);
+
+			return '';
 		}
+
+		return is_string( $order_id ) ? $order_id : '';
 	}
 
 	/**
-	 * Verify one protected PayPal request and enforce its decision.
+	 * Verify a create-order or vault-order request and enforce its decision.
 	 *
-	 * @param array  $data           Validated request data.
-	 * @param string $origin         Verification source.
-	 * @param bool   $can_store_result Whether the submitted session ID can identify this response.
+	 * An Allow is kept until PayPal creates the order, whose ID the decision is then kept with.
+	 *
+	 * @param string $origin       Verification source.
+	 * @param string $gateway_id   PayPal gateway the request pays with.
+	 * @param array  $payment_data Payment data for verification.
+	 * @param array  $data         Request data, with the session ID at its top level.
 	 */
-	private function verify_and_block_paypal_request( array $data, string $origin, bool $can_store_result ): void {
-		$submitted_session_id = array_key_exists( SessionVerifier::SESSION_ID_FIELD, $data ) ? $data[ SessionVerifier::SESSION_ID_FIELD ] : '';
-		$decision             = $this->session_verifier->verify_session( $submitted_session_id, $origin, 0, $data );
+	private function verify_and_block_order_request( string $origin, string $gateway_id, array $payment_data, array $data ): void {
+		$this->order_verification = null;
+
+		$verification = $this->gateway_request_verifier->verify_compatibility_request( $origin, $gateway_id, $payment_data, $data );
+		if ( $verification->is_blocked() ) {
+			wp_send_json_error(
+				array( 'message' => $this->blocked_session_message->get_plaintext( MessageContext::Purchase ) ),
+				403
+			);
+		}
+
+		$this->order_verification = $verification;
+	}
+
+	/**
+	 * Verify a setup-token request and enforce its decision.
+	 *
+	 * @param array $data Validated request data.
+	 */
+	private function verify_and_block_setup_token_request( array $data ): void {
+		$submitted_session_id = $data[ SessionVerifier::SESSION_ID_FIELD ] ?? '';
+		$can_store_result     = '' !== $this->session_id_normalizer->normalize_stored( $submitted_session_id );
+		$decision             = $this->session_verifier->verify_session( $submitted_session_id, self::SETUP_TOKEN_CREATION_SOURCE, 0, $data );
 		$resolved_session_id  = $this->session_verifier->last_verified_session_id();
-		$record_stored        = false;
 
 		try {
-			$record_stored = $this->decision_reuse->record_verification( $origin, $resolved_session_id, $decision, $can_store_result );
+			$this->decision_reuse->record_verification( $resolved_session_id, $decision, $can_store_result );
 		} catch ( \Throwable $e ) {
 			$this->decision_reuse->retire_verification_record();
 			$context = array(
-				'event_source'      => $origin,
+				'event_source'      => self::SETUP_TOKEN_CREATION_SOURCE,
 				'exception_class'   => $e::class,
 				'exception_message' => $e->getMessage(),
 			);
@@ -361,14 +524,9 @@ class PayPalCompat {
 
 		if ( FraudDecision::Block === $decision ) {
 			wp_send_json_error(
-				array( 'message' => $this->blocked_session_message->get_plaintext( PayPalDecisionReuse::SETUP_TOKEN_CREATION_SOURCE === $origin ? MessageContext::Generic : MessageContext::Purchase ) ),
+				array( 'message' => $this->blocked_session_message->get_plaintext( MessageContext::Generic ) ),
 				403
 			);
-		}
-
-		if ( $record_stored && in_array( $origin, array( PayPalDecisionReuse::ORDER_CREATION_SOURCE, PayPalDecisionReuse::VAULT_ORDER_CREATION_SOURCE ), true ) ) {
-			$this->session_recorded_this_request = $resolved_session_id;
-			$this->origin_recorded_this_request  = $origin;
 		}
 	}
 
@@ -388,11 +546,11 @@ class PayPalCompat {
 		$path = is_string( $path ) ? '/' . ltrim( untrailingslashit( $path ), '/' ) : '';
 
 		if ( doing_action( 'wc_ajax_ppc-create-setup-token' ) && '/v3/vault/setup-tokens' === $path ) {
-			return PayPalDecisionReuse::SETUP_TOKEN_CREATION_SOURCE;
+			return self::SETUP_TOKEN_CREATION_SOURCE;
 		}
 
 		if ( doing_action( 'wc_ajax_ppc-vault-create-order' ) && '/v2/checkout/orders' === $path ) {
-			return PayPalDecisionReuse::VAULT_ORDER_CREATION_SOURCE;
+			return self::VAULT_ORDER_CREATION_SOURCE;
 		}
 
 		return '';
