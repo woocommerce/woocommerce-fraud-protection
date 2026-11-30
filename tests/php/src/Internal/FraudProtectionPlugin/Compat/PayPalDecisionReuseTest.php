@@ -139,7 +139,7 @@ class PayPalDecisionReuseTest extends FraudProtectionUnitTestCase {
 		$this->assertInstanceOf( SuppliedDecision::class, $first );
 		$this->assertSame( FraudDecision::Allow, $first->decision );
 		$this->assertSame( 'response-session', $first->session_id_for_order );
-		$this->assert_incoming_decision_is_preserved( $second_source, $this->request(), 'response-session' );
+		$this->assertFalse( $this->decision_reuse->supply_decision_for_paypal_express( false, $second_source, $this->request(), 'response-session' ) );
 	}
 
 	/** @return array<string, array{string, string}> */
@@ -489,7 +489,7 @@ class PayPalDecisionReuseTest extends FraudProtectionUnitTestCase {
 
 		$this->set_setup_cart( $cart_hash, $this->setup_cart_items( $plan_metadata ), $needs_payment, $total, $is_empty );
 
-		$this->assert_incoming_decision_is_preserved( 'blocks_checkout', $this->request(), 'response-session' );
+		$this->assertFalse( $this->decision_reuse->supply_decision_for_paypal_express( false, 'blocks_checkout', $this->request(), 'response-session' ) );
 	}
 
 	/** @return array<string, array{string, bool, bool, mixed, string, bool}> */
