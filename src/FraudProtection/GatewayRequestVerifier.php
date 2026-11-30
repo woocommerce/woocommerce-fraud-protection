@@ -469,7 +469,7 @@ class GatewayRequestVerifier {
 	 * @param string    $gateway_id ID of the gateway the order is paid with.
 	 * @param string    $reference  The reference your server created when it verified the request, such as the ID of the order at your payment provider.
 	 * @param \WC_Order $order      The order your plugin created.
-	 * @return bool Whether the session ID was stored on the order.
+	 * @return bool Whether the reference matched the kept decision and its session ID was written to the order's metadata.
 	 *
 	 * @since 0.4.0
 	 */

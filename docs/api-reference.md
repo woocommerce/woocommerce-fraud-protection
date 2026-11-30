@@ -166,7 +166,7 @@ The [integration guide](integration-guide.md#3-verify-the-request-and-reuse-its-
 public function store_session_id_on_order( string $gateway_id, string $reference, \WC_Order $order ): bool
 ```
 
-For an order that your plugin creates from the cart and pays itself, without a checkout, Pay for order or payment-method submission, such as an order placed directly from a payment button. When `$reference` matches the one passed to the last `reuse_decision_for()` call for a gateway that `$gateway_id` matches, the session ID of that verification is stored on `$order`, as it is for an order whose submission reuses the decision. Returns `true` when the session ID was stored.
+For an order that your plugin creates from the cart and pays itself, without a checkout, Pay for order or payment-method submission, such as an order placed directly from a payment button. When `$reference` matches the one passed to the last `reuse_decision_for()` call for a gateway that `$gateway_id` matches, the session ID of that verification is stored on `$order`, as it is for an order whose submission reuses the decision. Returns `true` when the reference matched the kept decision and its session ID was written to the order's metadata.
 
 It doesn't apply the decision: stop the request on a Block when you verify it. Merchant rules are not checked again against the order. The decision stays kept, so a submission that completes the same attempt later, such as the Pay for order submission of that order, can still reuse it. It never throws.
 
