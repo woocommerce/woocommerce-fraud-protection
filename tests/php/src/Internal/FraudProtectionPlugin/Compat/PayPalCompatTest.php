@@ -385,33 +385,34 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
-	 * @testdox Create-order verification passes the submitted value to SessionVerifier.
+	 * @testdox Create-order verification passes the submitted value to SessionVerifier, with null as an empty string.
 	 *
 	 * @dataProvider submitted_session_value_provider
 	 *
-	 * @param mixed $value Submitted value.
+	 * @param mixed $value    Submitted value.
+	 * @param mixed $expected Value passed to SessionVerifier.
 	 */
-	public function test_create_order_passes_submitted_value_to_session_verifier( $value ): void {
+	public function test_create_order_passes_submitted_value_to_session_verifier( $value, $expected ): void {
 		$this->session_verifier
 			->expects( $this->once() )
 			->method( 'verify_session' )
-			->with( $value, PayPalCompat::ORDER_CREATION_SOURCE, 0, $this->anything() )
+			->with( $this->identicalTo( $expected ), PayPalCompat::ORDER_CREATION_SOURCE, 0, $this->anything() )
 			->willReturn( FraudDecision::Allow );
 
 		$this->sut->verify_and_block_create_order( array( SessionVerifier::SESSION_ID_FIELD => $value ) );
 	}
 
 	/**
-	 * Submitted session values.
+	 * Submitted session values, and the values passed to SessionVerifier.
 	 *
-	 * @return array<string, array{mixed}>
+	 * @return array<string, array{mixed, mixed}>
 	 */
 	public function submitted_session_value_provider(): array {
 		return array(
-			'empty string'       => array( '' ),
-			'invalid characters' => array( '.' ),
-			'null'               => array( null ),
-			'array'              => array( array( 'private' ) ),
+			'empty string'       => array( '', '' ),
+			'invalid characters' => array( '.', '.' ),
+			'null'               => array( null, '' ),
+			'array'              => array( array( 'private' ), array( 'private' ) ),
 		);
 	}
 
