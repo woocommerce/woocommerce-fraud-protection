@@ -219,11 +219,40 @@ class GatewayRequestVerifier {
 		$verified_session_id = $this->session_verifier->last_verified_session_id();
 		// The skip filter receives the bounded source, so the record keeps the same value.
 		$source = mb_substr( $source, 0, 32 );
+		// The decision is for the cart as it was verified, not as it is when the decision is kept.
+		$cart_hash = $this->get_verified_cart_items_hash( $source, $gateway_id );
 
 		return new VerifiedRequest(
 			$decision,
-			fn( string $reference ): bool => $this->store_reusable_decision( $gateway_id, $source, $decision, $verified_session_id, $reference )
+			fn( string $reference ): bool => $this->store_reusable_decision( $gateway_id, $source, $decision, $verified_session_id, $reference, $cart_hash )
 		);
+	}
+
+	/**
+	 * Get the hash of the cart items that a request was verified with.
+	 *
+	 * @param string $source     Verification source of the request.
+	 * @param string $gateway_id ID of the gateway the request pays with.
+	 * @return string|null The hash, or null when it can't be computed and the decision can't be kept.
+	 */
+	private function get_verified_cart_items_hash( string $source, string $gateway_id ): ?string {
+		try {
+			return self::get_cart_items_hash();
+		} catch ( \Throwable $e ) {
+			FraudProtectionController::log(
+				'warning',
+				'Hashing the verified cart items failed; the request decision will not be kept',
+				array(
+					'event_source'      => $source,
+					'payment_type'      => $gateway_id,
+					'exception_class'   => $e::class,
+					'exception_message' => $e->getMessage(),
+				),
+				true
+			);
+
+			return null;
+		}
 	}
 
 	/**
@@ -253,9 +282,9 @@ class GatewayRequestVerifier {
 	 * reference that the submission carries, or an empty string, for example to keep the decision
 	 * of one kind of request from a kind of submission that it does not complete.
 	 * When it matches the reference passed to the last {@see VerifiedRequest::reuse_decision_for()}
-	 * call for a gateway that `$gateway_id` matches, and the cart items have not changed since, the
-	 * submission reuses that decision instead of being verified, and the decision is used up. A
-	 * submission with the same source as the earlier request never reuses it.
+	 * call for a gateway that `$gateway_id` matches, and the cart items have not changed since the
+	 * request was verified, the submission reuses that decision instead of being verified, and the
+	 * decision is used up. A submission with the same source as the earlier request never reuses it.
 	 *
 	 * End `$gateway_id` with `*` to match every gateway whose ID starts with the text before it,
 	 * such as `my_gateway_*` for one gateway per payment method. The matched gateways then share
@@ -483,9 +512,10 @@ class GatewayRequestVerifier {
 	 * @param FraudDecision $decision   The decision for the request.
 	 * @param string        $session_id The session ID the verification resolved.
 	 * @param string        $reference  The reference the gateway's server created.
+	 * @param string|null   $cart_hash  Hash of the cart items the request was verified with, or null when unknown.
 	 * @return bool Whether a record was stored.
 	 */
-	private function store_reusable_decision( string $gateway_id, string $source, FraudDecision $decision, string $session_id, string $reference ): bool {
+	private function store_reusable_decision( string $gateway_id, string $source, FraudDecision $decision, string $session_id, string $reference, ?string $cart_hash ): bool {
 		try {
 			if ( ! function_exists( 'WC' ) || ! WC()->session ) {
 				return false;
@@ -495,14 +525,14 @@ class GatewayRequestVerifier {
 			$records    = $this->get_reusable_decisions();
 			unset( $records[ $record_key ] );
 
-			$stored = '' !== $session_id && '' !== $reference && in_array( $decision, FraudDecision::ACTIONABLE, true );
+			$stored = '' !== $session_id && '' !== $reference && null !== $cart_hash && in_array( $decision, FraudDecision::ACTIONABLE, true );
 			if ( $stored ) {
 				$records[ $record_key ] = array(
 					'source'     => $source,
 					'session_id' => $session_id,
 					'decision'   => $decision->value,
 					'reference'  => $reference,
-					'cart_hash'  => self::get_cart_items_hash(),
+					'cart_hash'  => $cart_hash,
 				);
 			}
 

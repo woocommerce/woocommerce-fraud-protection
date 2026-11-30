@@ -372,6 +372,18 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A decision is kept for the cart items it was verified with, not those of the cart when it is kept.
+	 */
+	public function test_reusable_decision_is_not_supplied_after_a_cart_change_before_it_is_kept(): void {
+		$verified_request = $this->verify( FraudDecision::Allow );
+		$cart_item_key    = array_key_first( WC()->cart->get_cart() );
+		WC()->cart->set_quantity( $cart_item_key, 3 );
+		$verified_request->reuse_decision_for( 'order-123' );
+
+		$this->assertFalse( $this->supply( 'order-123' ) );
+	}
+
+	/**
 	 * @testdox A reusable decision is not supplied when an item quantity changed.
 	 */
 	public function test_reusable_decision_is_not_supplied_after_a_quantity_change(): void {
