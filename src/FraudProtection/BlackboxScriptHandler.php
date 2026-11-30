@@ -320,9 +320,9 @@ class BlackboxScriptHandler {
 		$added_attributes = $this->get_added_script_attributes( $tag_id );
 
 		// Attribute names are case-insensitive, and WordPress keeps the first spelling it finds.
-		$added_names = array_map( 'strtolower', array_keys( $added_attributes ) );
+		// The added names are already lowercase.
 		foreach ( array_keys( $attributes ) as $name ) {
-			if ( is_string( $name ) && in_array( strtolower( $name ), $added_names, true ) ) {
+			if ( is_string( $name ) && array_key_exists( strtolower( $name ), $added_attributes ) ) {
 				unset( $attributes[ $name ] );
 			}
 		}
@@ -334,7 +334,7 @@ class BlackboxScriptHandler {
 	 * Get the attributes to add to a shared script tag.
 	 *
 	 * @param string $tag_id ID of the shared script tag.
-	 * @return array<string, string|int|float|bool> The attributes, keyed by name.
+	 * @return array<string, string|int|float|bool> The attributes, keyed by lowercase name.
 	 */
 	private function get_added_script_attributes( string $tag_id ): array {
 		try {
@@ -379,14 +379,15 @@ class BlackboxScriptHandler {
 			return self::OPTIMIZATION_OPT_OUT_ATTRIBUTES;
 		}
 
+		// Attribute names are case-insensitive, so a later spelling of a name replaces an earlier one.
 		$added_attributes = array();
 		foreach ( $filtered as $name => $value ) {
-			if (
-				is_string( $name )
-				&& $this->is_valid_attribute_name( $name )
-				&& ! in_array( strtolower( $name ), self::RESERVED_SCRIPT_ATTRIBUTES, true )
-				&& is_scalar( $value )
-			) {
+			if ( ! is_string( $name ) || ! $this->is_valid_attribute_name( $name ) || ! is_scalar( $value ) ) {
+				continue;
+			}
+
+			$name = strtolower( $name );
+			if ( ! in_array( $name, self::RESERVED_SCRIPT_ATTRIBUTES, true ) ) {
 				$added_attributes[ $name ] = $value;
 			}
 		}

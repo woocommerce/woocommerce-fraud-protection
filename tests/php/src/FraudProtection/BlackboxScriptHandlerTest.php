@@ -342,6 +342,36 @@ class BlackboxScriptHandlerTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox The woocommerce_fraud_protection_script_attributes filter replaces or removes a default attribute through a name spelled with different letter case.
+	 */
+	public function test_script_attributes_filter_matches_added_attributes_case_insensitively(): void {
+		add_filter(
+			'woocommerce_fraud_protection_script_attributes',
+			function ( $added_attributes ) {
+				$added_attributes['NOWPROCKET']     = false;
+				$added_attributes['Data-No-Minify'] = '0';
+				return $added_attributes;
+			}
+		);
+
+		$attributes = $this->get_script_tag_attributes(
+			$this->print_shared_scripts_with_gateway_script(),
+			array( 'nowprocket', 'data-no-minify', 'nitro-exclude' )
+		);
+
+		$filtered = array( null, '0', true );
+		$this->assertSame(
+			array(
+				'wc-fraud-protection-blackbox-js'      => $filtered,
+				'wc-fraud-protection-blackbox-init-js-extra' => $filtered,
+				'wc-fraud-protection-blackbox-init-js' => $filtered,
+				self::GATEWAY_SCRIPT . '-js'           => array( null, null, null ),
+			),
+			$attributes
+		);
+	}
+
+	/**
 	 * @testdox The woocommerce_fraud_protection_script_attributes filter cannot set id or src on a shared script tag, and invalid entries are skipped.
 	 */
 	public function test_script_attributes_filter_cannot_set_id_or_src_and_skips_invalid_entries(): void {
