@@ -385,34 +385,52 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
-	 * @testdox Create-order verification passes the submitted value to SessionVerifier, with null as an empty string.
+	 * @testdox Create-order verification passes the submitted value to SessionVerifier unchanged.
 	 *
 	 * @dataProvider submitted_session_value_provider
 	 *
-	 * @param mixed $value    Submitted value.
-	 * @param mixed $expected Value passed to SessionVerifier.
+	 * @param mixed $value Submitted value.
 	 */
-	public function test_create_order_passes_submitted_value_to_session_verifier( $value, $expected ): void {
+	public function test_create_order_passes_submitted_value_to_session_verifier( $value ): void {
 		$this->session_verifier
 			->expects( $this->once() )
 			->method( 'verify_session' )
-			->with( $this->identicalTo( $expected ), PayPalCompat::ORDER_CREATION_SOURCE, 0, $this->anything() )
+			->with( $this->identicalTo( $value ), PayPalCompat::ORDER_CREATION_SOURCE, 0, $this->anything() )
 			->willReturn( FraudDecision::Allow );
 
 		$this->sut->verify_and_block_create_order( array( SessionVerifier::SESSION_ID_FIELD => $value ) );
 	}
 
 	/**
-	 * Submitted session values, and the values passed to SessionVerifier.
+	 * @testdox Vault-order and setup-token verifications pass the submitted value to SessionVerifier unchanged.
 	 *
-	 * @return array<string, array{mixed, mixed}>
+	 * @dataProvider submitted_session_value_provider
+	 *
+	 * @param mixed $value Submitted value.
+	 */
+	public function test_protected_requests_pass_submitted_value_to_session_verifier( $value ): void {
+		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => $value ) );
+		$this->session_verifier
+			->expects( $this->exactly( 2 ) )
+			->method( 'verify_session' )
+			->with( $this->identicalTo( $value ), $this->anything(), 0, $this->anything() )
+			->willReturn( FraudDecision::Allow );
+
+		$this->run_vault_order_request();
+		$this->run_setup_token_request();
+	}
+
+	/**
+	 * Submitted session values.
+	 *
+	 * @return array<string, array{mixed}>
 	 */
 	public function submitted_session_value_provider(): array {
 		return array(
-			'empty string'       => array( '', '' ),
-			'invalid characters' => array( '.', '.' ),
-			'null'               => array( null, '' ),
-			'array'              => array( array( 'private' ), array( 'private' ) ),
+			'empty string'       => array( '' ),
+			'invalid characters' => array( '.' ),
+			'null'               => array( null ),
+			'array'              => array( array( 'private' ) ),
 		);
 	}
 

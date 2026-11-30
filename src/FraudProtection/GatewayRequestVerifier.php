@@ -182,7 +182,10 @@ class GatewayRequestVerifier {
 			$request_body[ SessionIdError::FIELD ] ?? null
 		);
 
-		return $this->verify( $source, $gateway_id, $order_id, $request_body[ SessionVerifier::SESSION_ID_FIELD ] ?? '', $request_data );
+		// An explicit null stays null, which the normalizer reports apart from a missing session ID.
+		$session_id = array_key_exists( SessionVerifier::SESSION_ID_FIELD, $request_body ) ? $request_body[ SessionVerifier::SESSION_ID_FIELD ] : '';
+
+		return $this->verify( $source, $gateway_id, $order_id, $session_id, $request_data );
 	}
 
 	/**

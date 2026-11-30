@@ -513,7 +513,7 @@ class PayPalCompat {
 	 * @param array $data Validated request data.
 	 */
 	private function verify_and_block_setup_token_request( array $data ): void {
-		$submitted_session_id = $data[ SessionVerifier::SESSION_ID_FIELD ] ?? '';
+		$submitted_session_id = array_key_exists( SessionVerifier::SESSION_ID_FIELD, $data ) ? $data[ SessionVerifier::SESSION_ID_FIELD ] : '';
 		$can_store_result     = '' !== $this->session_id_normalizer->normalize_stored( $submitted_session_id );
 		$decision             = $this->session_verifier->verify_session( $submitted_session_id, self::SETUP_TOKEN_CREATION_SOURCE, 0, $data );
 		$resolved_session_id  = $this->session_verifier->last_verified_session_id();
