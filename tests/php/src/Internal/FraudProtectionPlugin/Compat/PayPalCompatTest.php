@@ -820,7 +820,7 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 
 	/** @return array<string, array{string, string, string, string, array, string}> */
 	public function request_data_failure_provider(): array {
-		$setup = array( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, array( SessionVerifier::SESSION_ID_FIELD => '' ) );
+		$setup = array( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, array() );
 		$vault = array(
 			'wc_ajax_ppc-vault-create-order',
 			'/v2/checkout/orders',
@@ -851,7 +851,7 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$this->session_verifier
 			->expects( $this->once() )
 			->method( 'verify_session' )
-			->with( '', PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, 0, array( SessionVerifier::SESSION_ID_FIELD => '' ) )
+			->with( '', PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, 0, array() )
 			->willReturn( FraudDecision::Allow );
 
 		$this->run_setup_token_request();

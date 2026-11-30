@@ -280,10 +280,11 @@ class PayPalCompat {
 			return $args;
 		}
 
-		// A request whose data can't be read is verified as one that sent no reason for a missing session ID.
-		$data = array( SessionVerifier::SESSION_ID_FIELD => '' );
+		$data      = array();
+		$data_read = false;
 		try {
-			$data = $this->read_protected_request_data( $origin );
+			$data      = $this->read_protected_request_data( $origin );
+			$data_read = true;
 		} catch ( \Throwable $e ) {
 			FraudProtectionController::log(
 				'warning',
@@ -300,7 +301,8 @@ class PayPalCompat {
 		if ( self::SETUP_TOKEN_CREATION_SOURCE === $origin ) {
 			$this->verify_and_block_setup_token_request( $data );
 		} else {
-			$this->verify_and_block_order_request( $origin, self::MAIN_GATEWAY_ID, array(), $data );
+			// A vault order whose data can't be read is verified as one that sent no reason for a missing session ID.
+			$this->verify_and_block_order_request( $origin, self::MAIN_GATEWAY_ID, array(), $data_read ? $data : array( SessionVerifier::SESSION_ID_FIELD => '' ) );
 		}
 
 		return $args;
