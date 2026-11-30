@@ -613,6 +613,29 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$this->sut->persist_session_id_to_wc_order( \WC_Helper_Order::create_order() );
 	}
 
+	/**
+	 * @testdox An order created from the cart is paid even when reading PayPal's session throws.
+	 */
+	public function test_order_created_from_cart_survives_a_session_read_failure(): void {
+		$order   = \WC_Helper_Order::create_order();
+		$session = $this->createMock( \WC_Session_Handler::class );
+		$session->method( 'get' )->willThrowException( new \RuntimeException( 'Session unavailable' ) );
+		WC()->session = $session;
+		$this->session_verifier->expects( $this->never() )->method( 'persist_verified_session_id_to_order' );
+
+		$this->sut->persist_session_id_to_wc_order( $order );
+
+		$this->assertLogged(
+			'warning',
+			'Reading the PayPal order of a Pay Now order failed',
+			array(
+				'hook'            => 'woocommerce_paypal_payments_woocommerce_order_created_from_cart',
+				'exception_class' => \RuntimeException::class,
+			),
+			true
+		);
+	}
+
 	/** @return array<string, array{?string}> */
 	public function unmatched_session_order_provider(): array {
 		return array(

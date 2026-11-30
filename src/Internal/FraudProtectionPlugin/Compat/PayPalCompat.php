@@ -377,14 +377,28 @@ class PayPalCompat {
 			return;
 		}
 
-		$paypal_order_id = $this->paypal_order_id_in_session();
-		if ( '' === $paypal_order_id ) {
-			return;
-		}
+		// PayPal Payments pays the order after this action, so nothing here may stop it.
+		try {
+			$paypal_order_id = $this->paypal_order_id_in_session();
+			if ( '' === $paypal_order_id ) {
+				return;
+			}
 
-		$payment_method = $order->get_payment_method();
-		$gateway_id     = str_starts_with( $payment_method, self::GATEWAY_ID_PREFIX ) ? $payment_method : self::MAIN_GATEWAY_ID;
-		$this->gateway_request_verifier->store_session_id_on_order( $gateway_id, $paypal_order_id, $order );
+			$payment_method = $order->get_payment_method();
+			$gateway_id     = str_starts_with( $payment_method, self::GATEWAY_ID_PREFIX ) ? $payment_method : self::MAIN_GATEWAY_ID;
+			$this->gateway_request_verifier->store_session_id_on_order( $gateway_id, $paypal_order_id, $order );
+		} catch ( \Throwable $e ) {
+			FraudProtectionController::log(
+				'warning',
+				'Reading the PayPal order of a Pay Now order failed; the order will have no stored session',
+				array(
+					'hook'              => 'woocommerce_paypal_payments_woocommerce_order_created_from_cart',
+					'exception_class'   => $e::class,
+					'exception_message' => $e->getMessage(),
+				),
+				true
+			);
+		}
 	}
 
 	/**
