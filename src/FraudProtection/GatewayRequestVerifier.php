@@ -513,6 +513,39 @@ class GatewayRequestVerifier {
 	}
 
 	/**
+	 * Discard the decision kept for a gateway's submissions.
+	 *
+	 * For a compatibility layer whose other verifications of the same gateway replace the kept
+	 * decision, as a new {@see VerifiedRequest::reuse_decision_for()} call would. The gateways
+	 * that one reference reader pattern matches share the decision.
+	 *
+	 * @internal
+	 *
+	 * @param string $gateway_id ID of the gateway.
+	 */
+	public function discard_kept_decision( string $gateway_id ): void {
+		try {
+			if ( ! function_exists( 'WC' ) || ! WC()->session ) {
+				return;
+			}
+
+			$records = $this->get_reusable_decisions();
+			unset( $records[ $this->get_record_key( $gateway_id ) ] );
+			$this->set_reusable_decisions( $records );
+		} catch ( \Throwable $e ) {
+			FraudProtectionController::log(
+				'warning',
+				'Discarding a kept request decision failed',
+				array(
+					'payment_type'      => $gateway_id,
+					'exception_class'   => $e::class,
+					'exception_message' => $e->getMessage(),
+				)
+			);
+		}
+	}
+
+	/**
 	 * Store or clear the gateway's reusable decision record.
 	 *
 	 * @param string        $gateway_id The gateway ID.

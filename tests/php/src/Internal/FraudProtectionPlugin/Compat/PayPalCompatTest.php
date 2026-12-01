@@ -602,10 +602,12 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 
 		$this->sut->verify_and_block_create_order( $data );
 		$this->sut->associate_paypal_order_with_verification( new FakePayPalOrder( 'PP-ORDER' ) );
+		// Checked before the vault-order verification, which would discard a kept decision.
+		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-ORDER' ) ) );
+
 		$this->run_vault_order_request();
 		$this->sut->associate_paypal_order_with_verification( new FakePayPalOrder( 'PP-VAULT' ) );
 
-		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-ORDER' ) ) );
 		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-VAULT' ) ) );
 	}
 
@@ -642,6 +644,50 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		}
 
 		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-1' ) ) );
+	}
+
+	/**
+	 * @testdox A create-order or vault-order verification replaces the decision kept for an earlier setup token.
+	 *
+	 * @dataProvider order_request_provider
+	 *
+	 * @param string $request The kind of order request.
+	 */
+	public function test_order_verification_replaces_the_setup_token_decision( string $request ): void {
+		$this->set_eligible_setup_cart();
+		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
+		$this->session_verifier->method( 'verify_session' )->willReturn( FraudDecision::Allow );
+		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
+		$this->run_setup_token_request();
+		$this->assertNotNull( WC()->session->get( self::SETUP_TOKEN_RECORD_KEY ), 'The setup-token decision is kept' );
+
+		if ( 'create order' === $request ) {
+			$this->sut->verify_and_block_create_order( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
+		} else {
+			$this->run_vault_order_request();
+		}
+
+		$this->assertNull( WC()->session->get( self::SETUP_TOKEN_RECORD_KEY ) );
+	}
+
+	/** @return array<string, array{string}> */
+	public function order_request_provider(): array {
+		return array(
+			'create order' => array( 'create order' ),
+			'vault order'  => array( 'vault order' ),
+		);
+	}
+
+	/**
+	 * @testdox A setup-token verification replaces the decision kept for an earlier PayPal order.
+	 */
+	public function test_setup_token_verification_replaces_the_order_decision(): void {
+		$this->keep_create_order_decision( 'PP-123' );
+		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
+
+		$this->run_setup_token_request();
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-123' ) ) );
 	}
 
 	/** @return array<string, array{FraudDecision, array}> */

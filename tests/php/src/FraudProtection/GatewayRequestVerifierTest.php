@@ -666,6 +666,19 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox discard_kept_decision() discards the decision kept for the gateway's submissions only.
+	 */
+	public function test_discard_kept_decision_discards_the_gateways_decision(): void {
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'order-123' );
+		$this->verify( FraudDecision::Allow, 'resolved-session', 'other_gateway' )->reuse_decision_for( 'order-456' );
+
+		$this->sut->discard_kept_decision( self::GATEWAY_ID );
+
+		$this->assertFalse( $this->supply( 'order-123' ) );
+		$this->assertSame( array( 'other_gateway' ), array_keys( WC()->session->get( '_wc_fraud_protection_reusable_decisions' ) ) );
+	}
+
+	/**
 	 * @testdox store_session_id_on_order() fails open with a forwarded warning when storing the session ID throws.
 	 */
 	public function test_store_session_id_on_order_fails_open(): void {

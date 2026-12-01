@@ -498,7 +498,7 @@ class PayPalCompat {
 	/**
 	 * Verify a create-order or vault-order request and enforce its decision.
 	 *
-	 * Each verification replaces the decision kept for an earlier PayPal order. An Allow for a
+	 * Each verification replaces the decisions kept for earlier PayPal requests. An Allow for a
 	 * request whose browser sent a usable session ID is kept until PayPal creates the order,
 	 * whose ID the decision is then kept with.
 	 *
@@ -512,8 +512,7 @@ class PayPalCompat {
 		$this->order_verification = null;
 
 		$verification = $this->gateway_request_verifier->verify_compatibility_request( $origin, $gateway_id, $payment_data, $request_body, 0, $request_data );
-		// Keeping the decision for no reference clears the one kept for an earlier PayPal order.
-		$verification->reuse_decision_for( '' );
+		$this->replace_earlier_decisions();
 		if ( $verification->is_blocked() ) {
 			wp_send_json_error(
 				array( 'message' => $this->blocked_session_message->get_plaintext( MessageContext::Purchase ) ),
@@ -536,6 +535,7 @@ class PayPalCompat {
 		$can_store_result     = '' !== $this->session_id_normalizer->normalize_stored( $submitted_session_id );
 		$decision             = $this->session_verifier->verify_session( $submitted_session_id, self::SETUP_TOKEN_CREATION_SOURCE, 0, $data );
 		$resolved_session_id  = $this->session_verifier->last_verified_session_id();
+		$this->replace_earlier_decisions();
 
 		try {
 			$this->decision_reuse->record_verification( $resolved_session_id, $decision, $can_store_result );
@@ -563,6 +563,16 @@ class PayPalCompat {
 				403
 			);
 		}
+	}
+
+	/**
+	 * Discard the decisions kept for earlier PayPal requests, both the PayPal order's and the setup token's.
+	 *
+	 * The latest verified PayPal request decides the attempt, whatever kind it is.
+	 */
+	private function replace_earlier_decisions(): void {
+		$this->gateway_request_verifier->discard_kept_decision( self::MAIN_GATEWAY_ID );
+		$this->decision_reuse->retire_verification_record();
 	}
 
 	/**
