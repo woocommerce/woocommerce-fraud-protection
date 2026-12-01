@@ -170,6 +170,14 @@ For an order that your plugin creates from the cart and pays itself, without a c
 
 It doesn't apply the decision: stop the request on a Block when you verify it. Merchant rules are not checked again against the order. The decision stays kept, so a submission that completes the same attempt later, such as the Pay for order submission of that order, can still reuse it. It never throws.
 
+#### move_kept_decision()
+
+```php
+public function move_kept_decision( string $gateway_id, string $reference, string $new_reference ): bool
+```
+
+For a request whose reference your server exchanges for another one before the submission that completes the attempt, such as a setup token that your provider exchanges for a payment token. When `$reference` matches the one passed to the last `reuse_decision_for()` call for a gateway that `$gateway_id` matches, the decision is kept with `$new_reference` instead, and only a submission whose reader returns `$new_reference` reuses it. The decision keeps the source and the cart items of the request that was verified. Returns `true` when the decision is now kept with `$new_reference`. It never throws.
+
 ### GatewayPaymentData
 
 Provides the details of the payment method that a gateway's attempts use, which WooCommerce doesn't hold: the payment method type, such as card or bank debit; the card brand, last four digits and expiry date; the wallet; the results of the CVC and address checks; the transaction mode; and the merchant account. It wraps the `woocommerce_fraud_protection_resolved_payment_data` filter, so the gateway's code runs only for its own attempts and cannot break other gateways' data. Since 0.4.0.

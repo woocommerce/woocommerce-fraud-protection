@@ -16,7 +16,6 @@ use Automattic\WooCommerce\FraudProtection\BlockedSessionMessage;
 use Automattic\WooCommerce\FraudProtection\MessageContext;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\GatewayNativeSupport;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalCompat;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalDecisionReuse;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionIdError;
 use Automattic\WooCommerce\FraudProtection\SessionVerifier;
 use Automattic\WooCommerce\FraudProtection\SessionIdNormalizer;
@@ -45,9 +44,14 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	private const REUSABLE_DECISIONS_KEY = '_wc_fraud_protection_reusable_decisions';
 
 	/**
-	 * WooCommerce session key of the setup-token record.
+	 * WooCommerce session key of the payment token that PayPal Payments keeps for a guest's free trial.
 	 */
-	private const SETUP_TOKEN_RECORD_KEY = '_fraud_protection_paypal_verification';
+	private const GUEST_FREE_TRIAL_TOKEN_KEY = 'ppcp_guest_payment_for_free_trial';
+
+	/**
+	 * WooCommerce session key of the WooCommerce token that PayPal Payments keeps for a logged-in customer's free-trial card.
+	 */
+	private const CARD_FREE_TRIAL_TOKEN_KEY = 'ppcp_card_payment_token_for_free_trial';
 
 	/**
 	 * The System Under Test.
@@ -100,18 +104,14 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 			->willReturn( 'We are unable to process this request online. Please contact support (test@example.com) to complete your purchase.' );
 
 		$session_id_normalizer = new SessionIdNormalizer();
-		$decision_reuse        = new PayPalDecisionReuse();
-		$decision_reuse->init( $session_id_normalizer, new GatewayNativeSupport() );
 
 		$this->gateway_request_verifier = new GatewayRequestVerifier();
 		$this->gateway_request_verifier->init( $this->session_verifier, $session_id_normalizer, wc_get_container()->get( LegacyProxy::class ), new GatewayNativeSupport() );
 
 		$this->sut = new PayPalCompat();
 		$this->sut->init(
-			$this->session_verifier,
 			$this->blocked_session_message,
 			$session_id_normalizer,
-			$decision_reuse,
 			new GatewayNativeSupport(),
 			$this->gateway_request_verifier
 		);
@@ -130,7 +130,8 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$session = $this->get_original_woocommerce_session();
 		if ( $session ) {
 			$session->set( 'ppcp', null );
-			$session->set( self::SETUP_TOKEN_RECORD_KEY, null );
+			$session->set( self::GUEST_FREE_TRIAL_TOKEN_KEY, null );
+			$session->set( self::CARD_FREE_TRIAL_TOKEN_KEY, null );
 			$session->set( self::REUSABLE_DECISIONS_KEY, null );
 		}
 
@@ -654,12 +655,8 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	 * @param string $request The kind of order request.
 	 */
 	public function test_order_verification_replaces_the_setup_token_decision( string $request ): void {
-		$this->set_eligible_setup_cart();
-		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
-		$this->session_verifier->method( 'verify_session' )->willReturn( FraudDecision::Allow );
-		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
-		$this->run_setup_token_request();
-		$this->assertNotNull( WC()->session->get( self::SETUP_TOKEN_RECORD_KEY ), 'The setup-token decision is kept' );
+		$this->keep_setup_token_decision( 'PAY-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
 
 		if ( 'create order' === $request ) {
 			$this->sut->verify_and_block_create_order( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
@@ -667,7 +664,7 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 			$this->run_vault_order_request();
 		}
 
-		$this->assertNull( WC()->session->get( self::SETUP_TOKEN_RECORD_KEY ) );
+		$this->assertFalse( $this->supply( 'blocks_checkout', array() ) );
 	}
 
 	/** @return array<string, array{string}> */
@@ -981,9 +978,9 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 
 		$this->run_protected_request( $action, array( 'method' => 'POST' ), $path );
 		$this->sut->associate_paypal_order_with_verification( new FakePayPalOrder( 'PP-123' ) );
+		$this->run_paypal_response( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', self::vault_token_response( 'SETUP-1' ) );
 
-		$this->assertNull( WC()->session->get( self::SETUP_TOKEN_RECORD_KEY ) );
-		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-123' ) ) );
+		$this->assertNull( WC()->session->get( self::REUSABLE_DECISIONS_KEY ) );
 		$this->assertLogged(
 			'warning',
 			'Reading protected PayPal request data failed',
@@ -996,16 +993,12 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 
 	/** @return array<string, array{string, string, string, string, array, string}> */
 	public function request_data_failure_provider(): array {
-		$setup = array( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, array() );
-		$vault = array(
-			'wc_ajax_ppc-vault-create-order',
-			'/v2/checkout/orders',
-			PayPalCompat::VAULT_ORDER_CREATION_SOURCE,
-			array(
-				'payment_method' => 'ppcp-gateway',
-				'payment_data'   => array(),
-			),
+		$request_data = array(
+			'payment_method' => 'ppcp-gateway',
+			'payment_data'   => array(),
 		);
+		$setup        = array( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, $request_data );
+		$vault        = array( 'wc_ajax_ppc-vault-create-order', '/v2/checkout/orders', PayPalCompat::VAULT_ORDER_CREATION_SOURCE, $request_data );
 
 		return array(
 			'setup container'            => array_merge( array( 'container' ), $setup, array( 'container unavailable' ) ),
@@ -1027,7 +1020,15 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$this->session_verifier
 			->expects( $this->once() )
 			->method( 'verify_session' )
-			->with( '', PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, 0, array() )
+			->with(
+				'',
+				PayPalCompat::SETUP_TOKEN_CREATION_SOURCE,
+				0,
+				array(
+					'payment_method' => 'ppcp-gateway',
+					'payment_data'   => array(),
+				)
+			)
 			->willReturn( FraudDecision::Allow );
 
 		$this->run_setup_token_request();
@@ -1047,11 +1048,15 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	*/
 
 	/**
-	 * @testdox A setup-token request is verified with PayPal's request data and its decision recorded for an eligible cart.
+	 * @testdox A setup-token request is verified with PayPal's request data, the PayPal gateway it names and its payment data.
 	 */
-	public function test_setup_token_request_is_verified_and_recorded(): void {
+	public function test_setup_token_request_is_verified(): void {
 		$this->set_eligible_setup_cart();
-		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
+		$data = array(
+			SessionVerifier::SESSION_ID_FIELD => 'browser-session',
+			'payment_method'                  => 'ppcp-credit-card-gateway',
+		);
+		$this->configure_paypal_request_data( $data );
 		$this->session_verifier
 			->expects( $this->once() )
 			->method( 'verify_session' )
@@ -1059,126 +1064,435 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 				'browser-session',
 				PayPalCompat::SETUP_TOKEN_CREATION_SOURCE,
 				0,
-				array(
-					SessionVerifier::SESSION_ID_FIELD => 'browser-session',
-					'validated_nonce'                 => 'ppc-create-setup-token',
+				$data + array(
+					'validated_nonce' => 'ppc-create-setup-token',
+					'payment_data'    => array(),
 				)
 			)
 			->willReturn( FraudDecision::Allow );
-		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
 
 		$this->run_setup_token_request();
-
-		$record = WC()->session->get( self::SETUP_TOKEN_RECORD_KEY );
-		$this->assertIsArray( $record );
-		$this->assertSame( PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, $record['origin'] );
-		$this->assertSame( 'response-session', $record['session_id'] );
-		$this->assertSame( 'cart-hash', $record['cart_hash'] );
 	}
 
 	/**
-	 * @testdox An unusable submitted session ID verifies but creates no setup-token record.
+	 * @testdox The checkout that completes a free trial reuses the setup-token decision once, through the payment token PayPal exchanged the setup token for.
 	 *
-	 * @dataProvider unusable_session_id_provider
-	 * @param array $data       Test value.
-	 * @param mixed $session_id Test value.
+	 * @dataProvider free_trial_completion_provider
+	 *
+	 * @param string $source          Source of the checkout.
+	 * @param string $exchange_action The PayPal Payments action that exchanges the setup token.
+	 * @param string $token_kind      How PayPal Payments keeps the payment token for the checkout.
 	 */
-	public function test_unusable_validated_session_id_is_not_recorded( array $data, $session_id ): void {
-		$this->set_eligible_setup_cart();
-		$validated = $data + array( 'validated_nonce' => 'ppc-create-setup-token' );
-		$this->configure_paypal_request_data( $data );
-		$this->session_verifier
-			->expects( $this->once() )
-			->method( 'verify_session' )
-			->with( $session_id, PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, 0, $validated )
-			->willReturn( FraudDecision::Allow );
-		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
+	public function test_setup_token_decision_is_reused_once_by_the_free_trial_checkout( string $source, string $exchange_action, string $token_kind ): void {
+		$this->keep_setup_token_decision( 'PAY-1', $exchange_action );
+		$wc_token = null;
+		if ( 'guest' === $token_kind ) {
+			$this->set_guest_free_trial_token( 'PAY-1' );
+		} else {
+			$wc_token = $this->set_card_free_trial_token( 'PAY-1' );
+		}
 
-		$this->run_setup_token_request();
+		$supplied = $this->supply( $source, array() );
 
-		$this->assertNull( WC()->session->get( self::SETUP_TOKEN_RECORD_KEY ) );
+		$this->assertInstanceOf( SuppliedDecision::class, $supplied );
+		$this->assertSame( FraudDecision::Allow, $supplied->decision );
+		$this->assertSame( 'response-session', $supplied->session_id_for_order );
+		$this->assertFalse( $this->supply( $source, array() ), 'The decision is used up' );
+		$wc_token?->delete( true );
 	}
 
-	/** @return array<string, array{array, mixed}> */
-	public function unusable_session_id_provider(): array {
+	/** @return array<string, array{string, string, string}> */
+	public function free_trial_completion_provider(): array {
 		return array(
-			'missing'   => array( array(), '' ),
-			'empty'     => array( array( SessionVerifier::SESSION_ID_FIELD => '' ), '' ),
-			'malformed' => array( array( SessionVerifier::SESSION_ID_FIELD => array( 'invalid' ) ), array( 'invalid' ) ),
+			'guest, Checkout block'            => array( 'blocks_checkout', 'wc_ajax_ppc-update-customer-id', 'guest' ),
+			'guest, classic checkout'          => array( 'shortcode_checkout', 'wc_ajax_ppc-update-customer-id', 'guest' ),
+			'logged-in card, Checkout block'   => array( 'blocks_checkout', 'wc_ajax_ppc-create-payment-token', 'card' ),
+			'logged-in card, classic checkout' => array( 'shortcode_checkout', 'wc_ajax_ppc-create-payment-token', 'card' ),
 		);
 	}
 
 	/**
-	 * @testdox A setup-token Block is still enforced when recording the verification throws.
+	 * @testdox A setup-token decision is not reused without the free trial's payment token, as for a logged-in customer's PayPal account, or with another one.
+	 *
+	 * @dataProvider missing_free_trial_token_provider
+	 *
+	 * @param ?string $session_token The payment token in the WooCommerce session, or null for none.
 	 */
-	public function test_setup_token_block_is_enforced_when_recording_throws(): void {
-		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'blocked-session' ) );
-		$this->session_verifier->method( 'verify_session' )->willReturn( FraudDecision::Block );
-		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'blocked-session' );
-		$cart = $this->getMockBuilder( \WC_Cart::class )
-			->disableOriginalConstructor()
-			->onlyMethods( array( 'is_empty' ) )
-			->getMock();
-		$cart->method( 'is_empty' )->willThrowException( new \RuntimeException( 'cart unavailable' ) );
-		WC()->cart                          = $cart;
+	public function test_setup_token_decision_needs_the_payment_token( ?string $session_token ): void {
+		$this->keep_setup_token_decision( 'PAY-1' );
+		if ( null !== $session_token ) {
+			$this->set_guest_free_trial_token( $session_token );
+		}
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/** @return array<string, array{?string}> */
+	public function missing_free_trial_token_provider(): array {
+		return array(
+			'no token'      => array( null ),
+			'another token' => array( 'PAY-OTHER' ),
+		);
+	}
+
+	/**
+	 * @testdox A setup-token decision is not reused for a payment token whose exchange wasn't seen.
+	 */
+	public function test_setup_token_decision_is_not_reused_without_the_exchange(): void {
+		$this->verify_setup_token_request_and_create_token( 'SETUP-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/**
+	 * @testdox A setup-token decision is not reused by submissions that don't complete a free trial.
+	 *
+	 * @dataProvider non_free_trial_source_provider
+	 *
+	 * @param string $source Source of the submission.
+	 */
+	public function test_setup_token_decision_is_not_reused_by_other_submissions( string $source ): void {
+		$this->keep_setup_token_decision( 'PAY-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+
+		$this->assertFalse( $this->supply( $source, array() ) );
+	}
+
+	/** @return array<string, array{string}> */
+	public function non_free_trial_source_provider(): array {
+		return array(
+			'Pay for order'         => array( 'pay_for_order' ),
+			'add payment method'    => array( 'add_payment_method' ),
+			'change payment method' => array( 'subscriptions_change_payment' ),
+		);
+	}
+
+	/**
+	 * @testdox A setup-token decision is not reused once the cart is no longer a free trial.
+	 */
+	public function test_setup_token_decision_is_not_reused_for_a_paid_cart(): void {
+		$this->keep_setup_token_decision( 'PAY-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+		$this->set_eligible_setup_cart( '10' );
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/**
+	 * @testdox A setup-token request keeps no decision without a usable session ID, outside a free trial, or on a Block, which responds with the generic message.
+	 *
+	 * @dataProvider unkept_setup_token_provider
+	 *
+	 * @param array         $data     PayPal's request data.
+	 * @param string        $total    The cart total.
+	 * @param FraudDecision $decision The verification's decision.
+	 */
+	public function test_setup_token_request_keeps_nothing( array $data, string $total, FraudDecision $decision ): void {
+		$this->set_eligible_setup_cart( $total );
+		$this->configure_paypal_request_data( $data );
+		$this->session_verifier->method( 'verify_session' )->willReturn( $decision );
+		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
+		$this->blocked_session_message
+			->expects( FraudDecision::Block === $decision ? $this->once() : $this->never() )
+			->method( 'get_plaintext' )
+			->with( MessageContext::Generic );
 		PayPalJsonResponseCapture::$enabled = true;
 
-		$blocked = false;
 		try {
 			$this->run_setup_token_request();
 		} catch ( \WPDieException $e ) {
-			$blocked = true;
+			unset( $e );
 		}
+		$this->run_paypal_response( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', self::vault_token_response( 'SETUP-1' ) );
 
-		$this->assertTrue( $blocked, 'The block must still be enforced when recording the verification throws.' );
-		$this->assertLogged(
-			'warning',
-			'Recording the PayPal request verification failed',
-			array(
-				'event_source'      => PayPalCompat::SETUP_TOKEN_CREATION_SOURCE,
-				'session_id'        => 'blocked-session',
-				'exception_class'   => 'RuntimeException',
-				'exception_message' => 'cart unavailable',
-			)
+		$this->assertNull( WC()->session->get( self::REUSABLE_DECISIONS_KEY ) );
+		$this->assertSame( FraudDecision::Block === $decision ? 403 : null, PayPalJsonResponseCapture::$status_code );
+	}
+
+	/** @return array<string, array{array, string, FraudDecision}> */
+	public function unkept_setup_token_provider(): array {
+		$session = array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' );
+
+		return array(
+			'no session ID'        => array( array(), '0', FraudDecision::Allow ),
+			'empty session ID'     => array( array( SessionVerifier::SESSION_ID_FIELD => '' ), '0', FraudDecision::Allow ),
+			'malformed session ID' => array( array( SessionVerifier::SESSION_ID_FIELD => array( 'invalid' ) ), '0', FraudDecision::Allow ),
+			'not a free trial'     => array( $session, '10', FraudDecision::Allow ),
+			'Block'                => array( $session, '0', FraudDecision::Block ),
 		);
 	}
 
-	/** @testdox A setup-token record failure retires an older record. */
-	public function test_record_update_failure_retires_an_older_record(): void {
-		WC()->session->set(
-			self::SETUP_TOKEN_RECORD_KEY,
-			array(
-				'origin'     => PayPalCompat::SETUP_TOKEN_CREATION_SOURCE,
-				'session_id' => 'old-session',
-				'decision'   => FraudDecision::Allow,
-				'used'       => false,
-				'cart_hash'  => 'old-cart',
-			)
+	/**
+	 * @testdox A setup-token decision is kept with the setup token of a response that PayPal Payments retries after a failure.
+	 */
+	public function test_setup_token_decision_waits_for_a_response_with_a_token(): void {
+		$this->verify_setup_token_request();
+
+		$this->run_paypal_response( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', self::vault_token_response( '', 401 ) );
+		$this->run_paypal_response( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', self::vault_token_response( 'SETUP-1' ) );
+		$this->exchange_setup_token( 'SETUP-1', 'PAY-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/**
+	 * @testdox PayPal responses outside the setup-token and exchange requests, or for another setup token, leave the decision where it is.
+	 *
+	 * @dataProvider unrelated_vault_response_provider
+	 *
+	 * @param string $action The PayPal Payments action that is running.
+	 * @param string $path   The PayPal API path.
+	 * @param array  $args   The request arguments.
+	 */
+	public function test_unrelated_paypal_responses_are_ignored( string $action, string $path, array $args ): void {
+		$this->keep_setup_token_decision( 'PAY-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+
+		$response = self::vault_token_response( 'PAY-2' );
+		$this->assertSame( $response, $this->run_paypal_response( $action, $path, $response, $args ) );
+
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/** @return array<string, array{string, string, array}> */
+	public function unrelated_vault_response_provider(): array {
+		$exchange = self::exchange_request_args( 'PAY-1' );
+
+		return array(
+			'exchange of another setup token' => array( 'wc_ajax_ppc-update-customer-id', '/v3/vault/payment-tokens', self::exchange_request_args( 'SETUP-OTHER' ) ),
+			'another action'                  => array( 'wc_ajax_ppc-create-order', '/v3/vault/payment-tokens', $exchange ),
+			'another path'                    => array( 'wc_ajax_ppc-update-customer-id', '/v2/checkout/orders', $exchange ),
+			'not a POST'                      => array( 'wc_ajax_ppc-update-customer-id', '/v3/vault/payment-tokens', array( 'method' => 'GET' ) + $exchange ),
+			'unreadable request body'         => array(
+				'wc_ajax_ppc-update-customer-id',
+				'/v3/vault/payment-tokens',
+				array(
+					'method' => 'POST',
+					'body'   => '{',
+				),
+			),
 		);
+	}
+
+	/**
+	 * @testdox A setup-token decision is not moved by a failed exchange.
+	 */
+	public function test_failed_exchange_does_not_move_the_decision(): void {
+		$this->verify_setup_token_request_and_create_token( 'SETUP-1' );
+		$this->run_paypal_response( 'wc_ajax_ppc-update-customer-id', '/v3/vault/payment-tokens', self::vault_token_response( 'PAY-1', 422 ), self::exchange_request_args( 'SETUP-1' ) );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/**
+	 * @testdox Mixed http_response filter inputs pass through.
+	 */
+	public function test_mixed_http_response_inputs_pass_through(): void {
+		$this->assertSame( 'invalid', $this->sut->keep_setup_token_decision( 'invalid', array(), 'https://api-m.paypal.com/v3/vault/setup-tokens' ) );
+	}
+
+	/**
+	 * @testdox A setup-token decision is not reused or moved once the main PayPal gateway declares both checkout and add-payment-method support.
+	 *
+	 * @dataProvider declaration_moment_provider
+	 *
+	 * @param bool $before_exchange Whether the gateway declares support before the setup token is exchanged.
+	 */
+	public function test_setup_token_decision_stands_aside_when_gateway_declares_native_support( bool $before_exchange ): void {
+		$native = new FakeNativeGateway( 'ppcp-gateway', array( FraudProtectionFeature::CHECKOUT, FraudProtectionFeature::ADD_PAYMENT_METHOD ) );
+		$this->verify_setup_token_request_and_create_token( 'SETUP-1' );
+		if ( $before_exchange ) {
+			$this->register_payment_gateways( $native );
+		}
+		$this->exchange_setup_token( 'SETUP-1', 'PAY-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+		if ( ! $before_exchange ) {
+			$this->register_payment_gateways( $native );
+		}
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/** @return array<string, array{bool}> */
+	public function declaration_moment_provider(): array {
+		return array(
+			'before the exchange' => array( true ),
+			'after the exchange'  => array( false ),
+		);
+	}
+
+	/**
+	 * @testdox A setup-token Allow is still applied when checking the cart throws, and the failure is logged.
+	 */
+	public function test_setup_token_cart_check_failure_keeps_nothing(): void {
+		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
+		$this->session_verifier->method( 'verify_session' )->willReturn( FraudDecision::Allow );
+		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
 		$cart = $this->getMockBuilder( \WC_Cart::class )
 			->disableOriginalConstructor()
-			->onlyMethods( array( 'is_empty' ) )
+			->onlyMethods( array( 'is_empty', 'get_cart' ) )
 			->getMock();
+		$cart->method( 'get_cart' )->willReturn( array() );
 		$cart->method( 'is_empty' )->willThrowException( new \RuntimeException( 'cart unavailable' ) );
 		WC()->cart = $cart;
 
-		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
-		$this->session_verifier->method( 'verify_session' )->willReturn( FraudDecision::Allow );
-		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'new-session' );
-
 		$this->run_setup_token_request();
+		$this->run_paypal_response( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', self::vault_token_response( 'SETUP-1' ) );
 
-		$this->assertNull( WC()->session->get( self::SETUP_TOKEN_RECORD_KEY ) );
+		$this->assertNull( WC()->session->get( self::REUSABLE_DECISIONS_KEY ) );
 		$this->assertLogged(
 			'warning',
-			'Recording the PayPal request verification failed',
+			'Checking the cart of a PayPal setup-token request failed',
 			array(
 				'event_source'      => PayPalCompat::SETUP_TOKEN_CREATION_SOURCE,
-				'session_id'        => 'new-session',
 				'exception_class'   => 'RuntimeException',
 				'exception_message' => 'cart unavailable',
-			)
+			),
+			true
 		);
+	}
+
+	/**
+	 * Verify an allowed setup-token request for a free trial, with a usable session ID.
+	 */
+	private function verify_setup_token_request(): void {
+		$this->set_eligible_setup_cart();
+		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
+		$this->session_verifier->method( 'verify_session' )->willReturn( FraudDecision::Allow );
+		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
+
+		$this->run_setup_token_request();
+	}
+
+	/**
+	 * Verify an allowed setup-token request for a free trial, and let PayPal create its setup token.
+	 *
+	 * @param string $setup_token_id The setup token that PayPal creates.
+	 */
+	private function verify_setup_token_request_and_create_token( string $setup_token_id ): void {
+		$this->verify_setup_token_request();
+		$this->run_paypal_response( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', self::vault_token_response( $setup_token_id ) );
+	}
+
+	/**
+	 * Verify an allowed setup-token request for a free trial and exchange its setup token, so the decision is kept with the payment token.
+	 *
+	 * @param string $payment_token_id The payment token that PayPal exchanges the setup token for.
+	 * @param string $exchange_action  The PayPal Payments action that exchanges the setup token.
+	 */
+	private function keep_setup_token_decision( string $payment_token_id, string $exchange_action = 'wc_ajax_ppc-update-customer-id' ): void {
+		$this->verify_setup_token_request_and_create_token( 'SETUP-1' );
+		$this->exchange_setup_token( 'SETUP-1', $payment_token_id, $exchange_action );
+	}
+
+	/**
+	 * Let PayPal exchange a setup token for a payment token.
+	 *
+	 * @param string $setup_token_id   The setup token.
+	 * @param string $payment_token_id The payment token PayPal returns.
+	 * @param string $exchange_action  The PayPal Payments action that exchanges the setup token.
+	 */
+	private function exchange_setup_token( string $setup_token_id, string $payment_token_id, string $exchange_action = 'wc_ajax_ppc-update-customer-id' ): void {
+		$this->run_paypal_response( $exchange_action, '/v3/vault/payment-tokens', self::vault_token_response( $payment_token_id ), self::exchange_request_args( $setup_token_id ) );
+	}
+
+	/**
+	 * Keep a guest's free-trial payment token in the WooCommerce session, as PayPal Payments does.
+	 *
+	 * @param string $payment_token_id The payment token.
+	 */
+	private function set_guest_free_trial_token( string $payment_token_id ): void {
+		WC()->session->set( self::GUEST_FREE_TRIAL_TOKEN_KEY, (object) array( 'id' => $payment_token_id ) );
+	}
+
+	/**
+	 * Keep a logged-in customer's free-trial card in the WooCommerce session, as PayPal Payments does.
+	 *
+	 * @param string $payment_token_id The payment token the WooCommerce token holds.
+	 * @return \WC_Payment_Token_CC The WooCommerce token, for the test to delete.
+	 */
+	private function set_card_free_trial_token( string $payment_token_id ): \WC_Payment_Token_CC {
+		$wc_token = new \WC_Payment_Token_CC();
+		$wc_token->set_token( $payment_token_id );
+		$wc_token->set_gateway_id( 'ppcp-credit-card-gateway' );
+		$wc_token->set_card_type( 'visa' );
+		$wc_token->set_last4( '1111' );
+		$wc_token->set_expiry_month( '12' );
+		$wc_token->set_expiry_year( '2099' );
+		$wc_token->set_user_id( 1 );
+		$wc_token->save();
+		WC()->session->set( self::CARD_FREE_TRIAL_TOKEN_KEY, $wc_token->get_id() );
+
+		return $wc_token;
+	}
+
+	/**
+	 * Build a PayPal vault API response that returns a setup or payment token.
+	 *
+	 * @param string $token_id The token ID, or an empty string for a body without one.
+	 * @param int    $status   The HTTP status.
+	 * @return array The response.
+	 */
+	private static function vault_token_response( string $token_id, int $status = 201 ): array {
+		return array(
+			'headers'  => array(),
+			'body'     => (string) wp_json_encode( '' === $token_id ? array( 'name' => 'ERROR' ) : array( 'id' => $token_id ) ),
+			'response' => array(
+				'code'    => $status,
+				'message' => '',
+			),
+		);
+	}
+
+	/**
+	 * Build the arguments of PayPal Payments' request that exchanges a setup token for a payment token.
+	 *
+	 * @param string $setup_token_id The setup token.
+	 * @return array The request arguments.
+	 */
+	private static function exchange_request_args( string $setup_token_id ): array {
+		return array(
+			'method' => 'POST',
+			'body'   => (string) wp_json_encode(
+				array(
+					'payment_source' => array(
+						'token' => array(
+							'id'   => $setup_token_id,
+							'type' => 'SETUP_TOKEN',
+						),
+					),
+				)
+			),
+		);
+	}
+
+	/**
+	 * Run a PayPal API response through `http_response` while a PayPal Payments action is active.
+	 *
+	 * @param string $action   The WooCommerce AJAX action.
+	 * @param string $path     The PayPal API path.
+	 * @param array  $response The response.
+	 * @param array  $args     The request arguments.
+	 * @return mixed The filtered response.
+	 */
+	private function run_paypal_response( string $action, string $path, array $response, array $args = array( 'method' => 'POST' ) ) {
+		$result   = null;
+		$callback = function () use ( &$result, $response, $args, $path ): void {
+			// phpcs:ignore WooCommerce.Commenting.CommentHooks.MissingHookComment -- Test invokes the hook.
+			$result = apply_filters( 'http_response', $response, $args, 'https://api-m.paypal.com' . $path );
+		};
+		add_action( $action, $callback );
+		try {
+			// phpcs:ignore WooCommerce.Commenting.CommentHooks.MissingHookComment -- Test invokes the hook.
+			do_action( $action );
+		} finally {
+			remove_action( $action, $callback );
+		}
+
+		return $result;
 	}
 
 	/**
@@ -1238,14 +1552,18 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		);
 	}
 
-	/** Configure an eligible zero-total cart for setup-token record storage. */
-	private function set_eligible_setup_cart(): void {
+	/**
+	 * Configure a Subscriptions cart that needs payment, a free trial at its default zero total.
+	 *
+	 * @param string $total The cart total.
+	 */
+	private function set_eligible_setup_cart( string $total = '0' ): void {
 		$cart = $this->getMockBuilder( \WC_Cart::class )
 			->disableOriginalConstructor()
 			->onlyMethods( array( 'is_empty', 'get_total', 'needs_payment', 'get_cart', 'get_cart_hash' ) )
 			->getMock();
 		$cart->method( 'is_empty' )->willReturn( false );
-		$cart->method( 'get_total' )->willReturn( '0' );
+		$cart->method( 'get_total' )->willReturn( $total );
 		$cart->method( 'needs_payment' )->willReturn( true );
 		$cart->method( 'get_cart' )->willReturn( array() );
 		$cart->method( 'get_cart_hash' )->willReturn( 'cart-hash' );

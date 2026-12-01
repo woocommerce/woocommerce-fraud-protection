@@ -513,6 +513,66 @@ class GatewayRequestVerifier {
 	}
 
 	/**
+	 * Keep a decision with the reference that replaces the one it was kept with.
+	 *
+	 * For a gateway whose server exchanges the reference of the verified request for another one
+	 * before the submission that completes the attempt, such as a setup token that is exchanged
+	 * for a payment token. When `$reference` matches the reference passed to the last
+	 * {@see VerifiedRequest::reuse_decision_for()} call for a gateway that `$gateway_id` matches,
+	 * the decision is kept with `$new_reference` instead, so only a submission that carries
+	 * `$new_reference` reuses it. The decision keeps the cart items it was verified with.
+	 *
+	 * @param string $gateway_id    ID of the gateway.
+	 * @param string $reference     The reference the decision is kept with.
+	 * @param string $new_reference The reference your server created in exchange for it.
+	 * @return bool Whether the decision is now kept with `$new_reference`.
+	 *
+	 * @since 0.4.0
+	 */
+	public function move_kept_decision( string $gateway_id, string $reference, string $new_reference ): bool {
+		try {
+			if ( '' === $reference || '' === $new_reference || ! function_exists( 'WC' ) || ! WC()->session ) {
+				return false;
+			}
+
+			$record_key = $this->get_record_key( $gateway_id );
+			$records    = $this->get_reusable_decisions();
+			$record     = $this->validate_record( $records[ $record_key ] ?? null );
+			if ( null === $record || ! hash_equals( $record['reference'], $reference ) ) {
+				return false;
+			}
+
+			$records[ $record_key ]['reference'] = $new_reference;
+			$this->set_reusable_decisions( $records );
+
+			FraudProtectionController::log(
+				'info',
+				'Moved a kept request decision to the reference that replaces it',
+				array(
+					'event_source' => $record['source'],
+					'session_id'   => $record['session_id'],
+					'payment_type' => $gateway_id,
+				)
+			);
+
+			return true;
+		} catch ( \Throwable $e ) {
+			FraudProtectionController::log(
+				'warning',
+				'Moving a kept request decision failed; the submission will be verified',
+				array(
+					'payment_type'      => $gateway_id,
+					'exception_class'   => $e::class,
+					'exception_message' => $e->getMessage(),
+				),
+				true
+			);
+
+			return false;
+		}
+	}
+
+	/**
 	 * Discard the decision kept for a gateway's submissions.
 	 *
 	 * For a compatibility layer whose other verifications of the same gateway replace the kept
