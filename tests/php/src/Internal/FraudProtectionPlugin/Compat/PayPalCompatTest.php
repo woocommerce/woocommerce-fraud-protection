@@ -236,7 +236,7 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	*/
 
 	/**
-	 * @testdox A create-order request is verified with its PayPal gateway, payment data and session ID.
+	 * @testdox A create-order request is verified with its PayPal gateway, payment data, session ID and other fields.
 	 */
 	public function test_create_order_request_is_verified(): void {
 		$this->session_verifier
@@ -247,8 +247,10 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 				PayPalCompat::ORDER_CREATION_SOURCE,
 				0,
 				array(
-					'payment_method' => 'ppcp-credit-card-gateway',
-					'payment_data'   => array( 'card_number' => 'tokenized-value' ),
+					SessionVerifier::SESSION_ID_FIELD => 'test-session-abc',
+					'payment_method'                  => 'ppcp-credit-card-gateway',
+					'payment_data'                    => array( 'card_number' => 'tokenized-value' ),
+					'context'                         => 'checkout',
 				)
 			)
 			->willReturn( FraudDecision::Allow );
@@ -258,6 +260,7 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 				SessionVerifier::SESSION_ID_FIELD => 'test-session-abc',
 				'payment_method'                  => 'ppcp-credit-card-gateway',
 				'payment_data'                    => array( 'card_number' => 'tokenized-value' ),
+				'context'                         => 'checkout',
 			)
 		);
 	}
@@ -586,6 +589,71 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A create-order or vault-order request whose browser sent no usable session ID keeps no decision.
+	 *
+	 * @dataProvider unusable_submitted_session_id_provider
+	 *
+	 * @param array $data Request data without a usable session ID.
+	 */
+	public function test_request_without_usable_submitted_session_id_keeps_nothing( array $data ): void {
+		$this->session_verifier->method( 'verify_session' )->willReturn( FraudDecision::Allow );
+		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
+		$this->configure_paypal_request_data( $data );
+
+		$this->sut->verify_and_block_create_order( $data );
+		$this->sut->associate_paypal_order_with_verification( new FakePayPalOrder( 'PP-ORDER' ) );
+		$this->run_vault_order_request();
+		$this->sut->associate_paypal_order_with_verification( new FakePayPalOrder( 'PP-VAULT' ) );
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-ORDER' ) ) );
+		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-VAULT' ) ) );
+	}
+
+	/** @return array<string, array{array}> */
+	public function unusable_submitted_session_id_provider(): array {
+		return array(
+			'missing'            => array( array() ),
+			'empty'              => array( array( SessionVerifier::SESSION_ID_FIELD => '' ) ),
+			'invalid characters' => array( array( SessionVerifier::SESSION_ID_FIELD => '.' ) ),
+			'null'               => array( array( SessionVerifier::SESSION_ID_FIELD => null ) ),
+		);
+	}
+
+	/**
+	 * @testdox A new create-order verification replaces the decision kept for an earlier PayPal order, even when it keeps none.
+	 *
+	 * @dataProvider replacing_verification_provider
+	 *
+	 * @param FraudDecision $decision The decision of the new verification.
+	 * @param array         $data     The new create-order request data.
+	 */
+	public function test_new_verification_replaces_the_kept_decision( FraudDecision $decision, array $data ): void {
+		$this->keep_create_order_decision( 'PP-1' );
+		$session_verifier = $this->createMock( SessionVerifier::class );
+		$session_verifier->method( 'verify_session' )->willReturn( $decision );
+		$session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
+		$this->gateway_request_verifier->init( $session_verifier, new SessionIdNormalizer(), wc_get_container()->get( LegacyProxy::class ), new GatewayNativeSupport() );
+		PayPalJsonResponseCapture::$enabled = true;
+
+		try {
+			$this->sut->verify_and_block_create_order( $data );
+		} catch ( \WPDieException $e ) {
+			unset( $e );
+		}
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-1' ) ) );
+	}
+
+	/** @return array<string, array{FraudDecision, array}> */
+	public function replacing_verification_provider(): array {
+		return array(
+			'Allow, until its PayPal order exists' => array( FraudDecision::Allow, array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) ),
+			'Allow without a session ID'           => array( FraudDecision::Allow, array() ),
+			'Block'                                => array( FraudDecision::Block, array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) ),
+		);
+	}
+
+	/**
 	 * @testdox A PayPal order whose ID can't be read keeps no decision, and the failure is logged.
 	 */
 	public function test_unreadable_order_id_keeps_nothing(): void {
@@ -629,6 +697,23 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		do_action( 'woocommerce_paypal_payments_woocommerce_order_created_from_cart', $order );
 
 		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'pay_for_order', array( 'paypal_order_id' => 'PP-123' ) ) );
+	}
+
+	/**
+	 * @testdox An order that PayPal Payments creates from the cart with another PayPal gateway gets the session ID of its PayPal order's verification.
+	 */
+	public function test_order_created_from_cart_with_another_paypal_gateway_gets_session_id(): void {
+		$this->keep_create_order_decision( 'PP-123' );
+		$this->set_paypal_session_order( 'PP-123' );
+		$order = \WC_Helper_Order::create_order();
+		$order->set_payment_method( 'ppcp-credit-card-gateway' );
+		$this->session_verifier
+			->expects( $this->once() )
+			->method( 'persist_verified_session_id_to_order' )
+			->with( 'response-session', $order );
+
+		// phpcs:ignore WooCommerce.Commenting.CommentHooks.MissingHookComment -- Test invokes the hook.
+		do_action( 'woocommerce_paypal_payments_woocommerce_order_created_from_cart', $order );
 	}
 
 	/**
@@ -732,10 +817,16 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
-	 * @testdox A vault-order request is verified with the main PayPal gateway and the session ID from PayPal's request data.
+	 * @testdox A vault-order request is verified with the main PayPal gateway and the session ID, payment data and other fields from PayPal's request data.
 	 */
 	public function test_vault_order_request_is_verified(): void {
-		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
+		$this->configure_paypal_request_data(
+			array(
+				SessionVerifier::SESSION_ID_FIELD => 'browser-session',
+				'payment_data'                    => array( 'funding_source' => 'paypal' ),
+				'payment_method'                  => 'ppcp-credit-card-gateway',
+			)
+		);
 		$this->session_verifier
 			->expects( $this->once() )
 			->method( 'verify_session' )
@@ -744,8 +835,10 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 				PayPalCompat::VAULT_ORDER_CREATION_SOURCE,
 				0,
 				array(
-					'payment_method' => 'ppcp-gateway',
-					'payment_data'   => array(),
+					SessionVerifier::SESSION_ID_FIELD => 'browser-session',
+					'payment_method'                  => 'ppcp-gateway',
+					'payment_data'                    => array( 'funding_source' => 'paypal' ),
+					'validated_nonce'                 => 'ppc-vault-create-order',
 				)
 			)
 			->willReturn( FraudDecision::Allow );
@@ -841,8 +934,10 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
 
 		$this->run_protected_request( $action, array( 'method' => 'POST' ), $path );
+		$this->sut->associate_paypal_order_with_verification( new FakePayPalOrder( 'PP-123' ) );
 
 		$this->assertNull( WC()->session->get( self::SETUP_TOKEN_RECORD_KEY ) );
+		$this->assertFalse( $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-123' ) ) );
 		$this->assertLogged(
 			'warning',
 			'Reading protected PayPal request data failed',

@@ -229,6 +229,7 @@ class PayPalCompat {
 			self::ORDER_CREATION_SOURCE,
 			$this->get_create_order_gateway_id( $data ),
 			$this->get_create_order_payment_data( $data ),
+			$data,
 			$data
 		);
 	}
@@ -301,9 +302,11 @@ class PayPalCompat {
 
 		if ( self::SETUP_TOKEN_CREATION_SOURCE === $origin ) {
 			$this->verify_and_block_setup_token_request( $data );
+		} elseif ( $data_read ) {
+			$this->verify_and_block_order_request( $origin, self::MAIN_GATEWAY_ID, is_array( $data['payment_data'] ?? null ) ? $data['payment_data'] : array(), $data, $data );
 		} else {
 			// A vault order whose data can't be read is verified as one that sent no reason for a missing session ID.
-			$this->verify_and_block_order_request( $origin, self::MAIN_GATEWAY_ID, array(), $data_read ? $data : array( SessionVerifier::SESSION_ID_FIELD => '' ) );
+			$this->verify_and_block_order_request( $origin, self::MAIN_GATEWAY_ID, array(), array( SessionVerifier::SESSION_ID_FIELD => '' ), array() );
 		}
 
 		return $args;
@@ -495,17 +498,22 @@ class PayPalCompat {
 	/**
 	 * Verify a create-order or vault-order request and enforce its decision.
 	 *
-	 * An Allow is kept until PayPal creates the order, whose ID the decision is then kept with.
+	 * Each verification replaces the decision kept for an earlier PayPal order. An Allow for a
+	 * request whose browser sent a usable session ID is kept until PayPal creates the order,
+	 * whose ID the decision is then kept with.
 	 *
 	 * @param string $origin       Verification source.
 	 * @param string $gateway_id   PayPal gateway the request pays with.
 	 * @param array  $payment_data Payment data for verification.
-	 * @param array  $data         Request data, with the session ID at its top level.
+	 * @param array  $request_body Request body, with the session ID at its top level.
+	 * @param array  $request_data Other request data, which skip-filter callbacks receive.
 	 */
-	private function verify_and_block_order_request( string $origin, string $gateway_id, array $payment_data, array $data ): void {
+	private function verify_and_block_order_request( string $origin, string $gateway_id, array $payment_data, array $request_body, array $request_data ): void {
 		$this->order_verification = null;
 
-		$verification = $this->gateway_request_verifier->verify_compatibility_request( $origin, $gateway_id, $payment_data, $data );
+		$verification = $this->gateway_request_verifier->verify_compatibility_request( $origin, $gateway_id, $payment_data, $request_body, 0, $request_data );
+		// Keeping the decision for no reference clears the one kept for an earlier PayPal order.
+		$verification->reuse_decision_for( '' );
 		if ( $verification->is_blocked() ) {
 			wp_send_json_error(
 				array( 'message' => $this->blocked_session_message->get_plaintext( MessageContext::Purchase ) ),
@@ -513,7 +521,9 @@ class PayPalCompat {
 			);
 		}
 
-		$this->order_verification = $verification;
+		if ( '' !== $this->session_id_normalizer->normalize_stored( $request_body[ SessionVerifier::SESSION_ID_FIELD ] ?? '' ) ) {
+			$this->order_verification = $verification;
+		}
 	}
 
 	/**

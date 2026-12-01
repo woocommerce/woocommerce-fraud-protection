@@ -170,13 +170,18 @@ class GatewayRequestVerifier {
 	 * @param array  $payment_data Gateway fields that describe the payment instrument.
 	 * @param array  $request_body The decoded request body.
 	 * @param int    $order_id     The WooCommerce order the request pays for, or 0 before the order exists.
+	 * @param array  $request_data Other request data for the verification, such as fields that skip-filter callbacks received before the layer verified through this class. `payment_method`, `payment_data` and the reason for a missing session ID are always set from the other arguments.
 	 * @return VerifiedRequest The decision, which the submission that completes the attempt can reuse.
 	 */
-	public function verify_compatibility_request( string $source, string $gateway_id, array $payment_data, array $request_body, int $order_id = 0 ): VerifiedRequest {
+	public function verify_compatibility_request( string $source, string $gateway_id, array $payment_data, array $request_body, int $order_id = 0, array $request_data = array() ): VerifiedRequest {
+		unset( $request_data[ SessionIdError::FIELD ] );
 		$request_data = self::add_session_id_error(
-			array(
-				'payment_method' => $gateway_id,
-				'payment_data'   => $payment_data,
+			array_merge(
+				$request_data,
+				array(
+					'payment_method' => $gateway_id,
+					'payment_data'   => $payment_data,
+				)
 			),
 			array_key_exists( SessionVerifier::SESSION_ID_FIELD, $request_body ),
 			$request_body[ SessionIdError::FIELD ] ?? null

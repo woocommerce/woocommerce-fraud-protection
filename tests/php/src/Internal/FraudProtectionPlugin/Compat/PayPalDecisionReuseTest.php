@@ -415,7 +415,8 @@ class PayPalDecisionReuseTest extends FraudProtectionUnitTestCase {
 	public function test_unstorable_verification_removes_the_record( string $session_id, FraudDecision $decision, bool $can_store_result ): void {
 		$this->record_setup_verification();
 
-		$this->assertFalse( $this->decision_reuse->record_verification( $session_id, $decision, $can_store_result ) );
+		$this->decision_reuse->record_verification( $session_id, $decision, $can_store_result );
+
 		$this->assertNull( WC()->session->get( self::RECORD_KEY ) );
 	}
 

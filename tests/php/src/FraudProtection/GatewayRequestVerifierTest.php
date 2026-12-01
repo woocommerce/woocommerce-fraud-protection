@@ -384,6 +384,37 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox No decision is kept when the cart items can't be hashed at verification, and the failure is logged.
+	 */
+	public function test_decision_is_not_kept_when_the_cart_items_cannot_be_hashed(): void {
+		$this->spy_on_controller_logging();
+		$original_cart = WC()->cart;
+		$throwing_cart = $this->createMock( \WC_Cart::class );
+		$throwing_cart->method( 'get_cart' )->willThrowException( new \RuntimeException( 'Cart unavailable' ) );
+
+		WC()->cart = $throwing_cart;
+		try {
+			$verified_request = $this->verify( FraudDecision::Allow );
+		} finally {
+			WC()->cart = $original_cart;
+		}
+
+		$this->assertFalse( $verified_request->reuse_decision_for( 'order-123' ) );
+		$this->assertFalse( $this->supply( 'order-123' ) );
+		$this->assertLogged(
+			'warning',
+			'Hashing the verified cart items failed',
+			array(
+				'event_source'      => self::SOURCE,
+				'payment_type'      => self::GATEWAY_ID,
+				'exception_class'   => \RuntimeException::class,
+				'exception_message' => 'Cart unavailable',
+			),
+			true
+		);
+	}
+
+	/**
 	 * @testdox A reusable decision is not supplied when an item quantity changed.
 	 */
 	public function test_reusable_decision_is_not_supplied_after_a_quantity_change(): void {
@@ -708,6 +739,43 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 			),
 			'no field'                   => array( array( 'other' => 'value' ), '', SessionIdError::NOT_SUBMITTED ),
 			'session ID that is invalid' => array( array( SessionVerifier::SESSION_ID_FIELD => array( 'invalid' ) ), array( 'invalid' ), null ),
+		);
+	}
+
+	/**
+	 * @testdox verify_compatibility_request() verifies with the other request data it receives, under the payment method, payment data and reason for a missing session ID it sets.
+	 */
+	public function test_verify_compatibility_request_keeps_other_request_data(): void {
+		$this->session_verifier->expects( $this->once() )
+			->method( 'verify_session' )
+			->with(
+				'',
+				self::SOURCE,
+				0,
+				array(
+					'context'             => 'product',
+					'payment_method'      => self::GATEWAY_ID,
+					'payment_data'        => array( 'wallet' => 'paypal' ),
+					SessionIdError::FIELD => 'time-out',
+				)
+			)
+			->willReturn( FraudDecision::Allow );
+
+		$this->sut->verify_compatibility_request(
+			self::SOURCE,
+			self::GATEWAY_ID,
+			array( 'wallet' => 'paypal' ),
+			array(
+				SessionVerifier::SESSION_ID_FIELD => '',
+				SessionIdError::FIELD             => 'Time-Out',
+			),
+			0,
+			array(
+				'context'             => 'product',
+				'payment_method'      => 'other_gateway',
+				'payment_data'        => array( 'card' => 'raw' ),
+				SessionIdError::FIELD => array( 'raw' ),
+			)
 		);
 	}
 

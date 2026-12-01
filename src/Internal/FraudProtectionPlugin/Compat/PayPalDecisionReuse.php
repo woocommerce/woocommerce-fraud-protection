@@ -25,6 +25,27 @@ defined( 'ABSPATH' ) || exit;
  */
 class PayPalDecisionReuse {
 
+	/**
+	 * Create-order verification source.
+	 *
+	 * @deprecated 0.4.0 Use PayPalCompat::ORDER_CREATION_SOURCE.
+	 */
+	public const ORDER_CREATION_SOURCE = PayPalCompat::ORDER_CREATION_SOURCE;
+
+	/**
+	 * Setup-token verification source.
+	 *
+	 * @deprecated 0.4.0 Use PayPalCompat::SETUP_TOKEN_CREATION_SOURCE.
+	 */
+	public const SETUP_TOKEN_CREATION_SOURCE = PayPalCompat::SETUP_TOKEN_CREATION_SOURCE;
+
+	/**
+	 * Vault-order verification source.
+	 *
+	 * @deprecated 0.4.0 Use PayPalCompat::VAULT_ORDER_CREATION_SOURCE.
+	 */
+	public const VAULT_ORDER_CREATION_SOURCE = PayPalCompat::VAULT_ORDER_CREATION_SOURCE;
+
 	/** PayPal Payments gateway prefix. */
 	private const PAYPAL_GATEWAY_PREFIX = 'ppcp-';
 
@@ -177,11 +198,10 @@ class PayPalDecisionReuse {
 	 * @param string        $session_id       Response-backed session ID.
 	 * @param FraudDecision $decision         Applied decision.
 	 * @param bool          $can_store_result Whether this result can be matched by the submitted session ID.
-	 * @return bool Whether the current actionable record was stored.
 	 */
-	public function record_verification( string $session_id, FraudDecision $decision, bool $can_store_result ): bool {
+	public function record_verification( string $session_id, FraudDecision $decision, bool $can_store_result ): void {
 		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
-			return false;
+			return;
 		}
 
 		$record    = null;
@@ -199,8 +219,6 @@ class PayPalDecisionReuse {
 		}
 
 		WC()->session->set( self::VERIFICATION_RECORD_KEY, $record );
-
-		return null !== $record;
 	}
 
 	/**
