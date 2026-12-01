@@ -372,6 +372,49 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A decision is kept for the cart items it was verified with, not those of the cart when it is kept.
+	 */
+	public function test_reusable_decision_is_not_supplied_after_a_cart_change_before_it_is_kept(): void {
+		$verified_request = $this->verify( FraudDecision::Allow );
+		$cart_item_key    = array_key_first( WC()->cart->get_cart() );
+		WC()->cart->set_quantity( $cart_item_key, 3 );
+		$verified_request->reuse_decision_for( 'order-123' );
+
+		$this->assertFalse( $this->supply( 'order-123' ) );
+	}
+
+	/**
+	 * @testdox No decision is kept when the cart items can't be hashed at verification, and the failure is logged.
+	 */
+	public function test_decision_is_not_kept_when_the_cart_items_cannot_be_hashed(): void {
+		$this->spy_on_controller_logging();
+		$original_cart = WC()->cart;
+		$throwing_cart = $this->createMock( \WC_Cart::class );
+		$throwing_cart->method( 'get_cart' )->willThrowException( new \RuntimeException( 'Cart unavailable' ) );
+
+		WC()->cart = $throwing_cart;
+		try {
+			$verified_request = $this->verify( FraudDecision::Allow );
+		} finally {
+			WC()->cart = $original_cart;
+		}
+
+		$this->assertFalse( $verified_request->reuse_decision_for( 'order-123' ) );
+		$this->assertFalse( $this->supply( 'order-123' ) );
+		$this->assertLogged(
+			'warning',
+			'Hashing the verified cart items failed',
+			array(
+				'event_source'      => self::SOURCE,
+				'payment_type'      => self::GATEWAY_ID,
+				'exception_class'   => \RuntimeException::class,
+				'exception_message' => 'Cart unavailable',
+			),
+			true
+		);
+	}
+
+	/**
 	 * @testdox A reusable decision is not supplied when an item quantity changed.
 	 */
 	public function test_reusable_decision_is_not_supplied_after_a_quantity_change(): void {
@@ -548,6 +591,218 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 		);
 	}
 
+	/**
+	 * @testdox The reference reader receives the source of the request whose decision is kept.
+	 */
+	public function test_reference_reader_receives_the_kept_source(): void {
+		$received = null;
+		$this->sut->register_reference_reader(
+			self::GATEWAY_ID,
+			static function ( array $payment_data, array $request_data, string $source, string $kept_source ) use ( &$received ): string {
+				$received = array( $source, $kept_source );
+
+				return self::SOURCE === $kept_source && 'pay_for_order' !== $source ? ( $payment_data[ self::REFERENCE_FIELD ] ?? '' ) : '';
+			}
+		);
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'order-123' );
+
+		$this->assertFalse( $this->supply( 'order-123', 'pay_for_order' ), 'The reader refuses a submission that the kept request does not complete' );
+		$this->assertSame( array( 'pay_for_order', self::SOURCE ), $received );
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'order-123', 'blocks_checkout' ) );
+	}
+
+	/*
+	|--------------------------------------------------------------------------
+	| store_session_id_on_order() Tests
+	|--------------------------------------------------------------------------
+	*/
+
+	/**
+	 * @testdox store_session_id_on_order() stores the kept decision's session ID on an order the gateway created, and the decision stays kept.
+	 */
+	public function test_store_session_id_on_order_stores_the_kept_session_id(): void {
+		$order            = \WC_Helper_Order::create_order();
+		$session_verifier = $this->init_session_verifier( FraudDecision::Allow, 'resolved-session' );
+		$session_verifier->expects( $this->once() )
+			->method( 'persist_verified_session_id_to_order' )
+			->with( 'resolved-session', $order );
+		$this->sut->verify_request( self::SOURCE, self::GATEWAY_ID, array(), 0, 'browser-session' )->reuse_decision_for( 'order-123' );
+
+		$this->assertTrue( $this->sut->store_session_id_on_order( self::GATEWAY_ID, 'order-123', $order ) );
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'order-123', 'pay_for_order' ), 'The decision is still kept' );
+	}
+
+	/**
+	 * @testdox store_session_id_on_order() stores nothing without a kept decision for the reference and gateway.
+	 *
+	 * @dataProvider unmatched_order_reference_provider
+	 *
+	 * @param string $kept_reference The reference the decision is kept with, or an empty string for none.
+	 * @param string $reference      The reference passed for the order.
+	 * @param string $gateway_id     The gateway passed for the order.
+	 */
+	public function test_store_session_id_on_order_needs_a_matching_kept_decision( string $kept_reference, string $reference, string $gateway_id ): void {
+		$session_verifier = $this->init_session_verifier( FraudDecision::Allow, 'resolved-session' );
+		$session_verifier->expects( $this->never() )->method( 'persist_verified_session_id_to_order' );
+		if ( '' !== $kept_reference ) {
+			$this->sut->verify_request( self::SOURCE, self::GATEWAY_ID, array(), 0, 'browser-session' )->reuse_decision_for( $kept_reference );
+		}
+
+		$this->assertFalse( $this->sut->store_session_id_on_order( $gateway_id, $reference, \WC_Helper_Order::create_order() ) );
+	}
+
+	/**
+	 * Kept and passed references and gateways that don't match.
+	 *
+	 * @return array<string, array{string, string, string}>
+	 */
+	public function unmatched_order_reference_provider(): array {
+		return array(
+			'nothing kept'      => array( '', 'order-123', self::GATEWAY_ID ),
+			'another reference' => array( 'order-123', 'order-456', self::GATEWAY_ID ),
+			'empty reference'   => array( 'order-123', '', self::GATEWAY_ID ),
+			'another gateway'   => array( 'order-123', 'order-123', 'other_gateway' ),
+		);
+	}
+
+	/**
+	 * @testdox discard_kept_decision() discards the decision kept for the gateway's submissions only.
+	 */
+	public function test_discard_kept_decision_discards_the_gateways_decision(): void {
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'order-123' );
+		$this->verify( FraudDecision::Allow, 'resolved-session', 'other_gateway' )->reuse_decision_for( 'order-456' );
+
+		$this->sut->discard_kept_decision( self::GATEWAY_ID );
+
+		$this->assertFalse( $this->supply( 'order-123' ) );
+		$this->assertSame( array( 'other_gateway' ), array_keys( WC()->session->get( '_wc_fraud_protection_reusable_decisions' ) ) );
+	}
+
+	/**
+	 * @testdox store_session_id_on_order() fails open with a forwarded warning when storing the session ID throws.
+	 */
+	public function test_store_session_id_on_order_fails_open(): void {
+		$order            = \WC_Helper_Order::create_order();
+		$session_verifier = $this->init_session_verifier( FraudDecision::Allow, 'resolved-session' );
+		$session_verifier->method( 'persist_verified_session_id_to_order' )->willThrowException( new \RuntimeException( 'meta unavailable' ) );
+		$this->sut->verify_request( self::SOURCE, self::GATEWAY_ID, array(), 0, 'browser-session' )->reuse_decision_for( 'order-123' );
+
+		$this->assertFalse( $this->sut->store_session_id_on_order( self::GATEWAY_ID, 'order-123', $order ) );
+		$this->assertLogged(
+			'warning',
+			'Storing the session ID of a kept request decision on an order failed',
+			array(
+				'payment_type'      => self::GATEWAY_ID,
+				'order_id'          => $order->get_id(),
+				'exception_class'   => 'RuntimeException',
+				'exception_message' => 'meta unavailable',
+			),
+			true
+		);
+	}
+
+	/*
+	|--------------------------------------------------------------------------
+	| verify_compatibility_request() Tests
+	|--------------------------------------------------------------------------
+	*/
+
+	/**
+	 * @testdox verify_compatibility_request() reads the session ID and the reason for a missing one from a body the compatibility layer decoded.
+	 *
+	 * @dataProvider decoded_body_provider
+	 *
+	 * @param array       $body             The decoded request body.
+	 * @param mixed       $expected_session The session ID that is verified.
+	 * @param string|null $expected_error   The reported session ID error, or null for none.
+	 */
+	public function test_verify_compatibility_request_reads_the_decoded_body( array $body, $expected_session, ?string $expected_error ): void {
+		$expected_request_data = array(
+			'payment_method' => self::GATEWAY_ID,
+			'payment_data'   => array( 'wallet' => 'paypal' ),
+		);
+		if ( null !== $expected_error ) {
+			$expected_request_data[ SessionIdError::FIELD ] = $expected_error;
+		}
+		$this->session_verifier->expects( $this->once() )
+			->method( 'verify_session' )
+			->with( $expected_session, self::SOURCE, 7, $expected_request_data )
+			->willReturn( FraudDecision::Block );
+
+		$request = $this->sut->verify_compatibility_request( self::SOURCE, self::GATEWAY_ID, array( 'wallet' => 'paypal' ), $body, 7 );
+
+		$this->assertTrue( $request->is_blocked() );
+	}
+
+	/**
+	 * Decoded bodies, the session ID verified and the session ID error reported for them.
+	 *
+	 * @return array<string, array{array, mixed, string|null}>
+	 */
+	public function decoded_body_provider(): array {
+		return array(
+			'session ID'                 => array( array( SessionVerifier::SESSION_ID_FIELD => 'body-session' ), 'body-session', null ),
+			'reason without session ID'  => array(
+				array(
+					SessionVerifier::SESSION_ID_FIELD => '',
+					SessionIdError::FIELD             => 'Time-Out',
+				),
+				'',
+				'time-out',
+			),
+			'no field'                   => array( array( 'other' => 'value' ), '', SessionIdError::NOT_SUBMITTED ),
+			'session ID that is invalid' => array( array( SessionVerifier::SESSION_ID_FIELD => array( 'invalid' ) ), array( 'invalid' ), null ),
+		);
+	}
+
+	/**
+	 * @testdox verify_compatibility_request() verifies with the other request data it receives, under the payment method, payment data and reason for a missing session ID it sets.
+	 */
+	public function test_verify_compatibility_request_keeps_other_request_data(): void {
+		$this->session_verifier->expects( $this->once() )
+			->method( 'verify_session' )
+			->with(
+				'',
+				self::SOURCE,
+				0,
+				array(
+					'context'             => 'product',
+					'payment_method'      => self::GATEWAY_ID,
+					'payment_data'        => array( 'wallet' => 'paypal' ),
+					SessionIdError::FIELD => 'time-out',
+				)
+			)
+			->willReturn( FraudDecision::Allow );
+
+		$this->sut->verify_compatibility_request(
+			self::SOURCE,
+			self::GATEWAY_ID,
+			array( 'wallet' => 'paypal' ),
+			array(
+				SessionVerifier::SESSION_ID_FIELD => '',
+				SessionIdError::FIELD             => 'Time-Out',
+			),
+			0,
+			array(
+				'context'             => 'product',
+				'payment_method'      => 'other_gateway',
+				'payment_data'        => array( 'card' => 'raw' ),
+				SessionIdError::FIELD => array( 'raw' ),
+			)
+		);
+	}
+
+	/**
+	 * @testdox The decision of a compatibility request can be kept for reuse.
+	 */
+	public function test_compatibility_request_decision_can_be_reused(): void {
+		$this->init_session_verifier( FraudDecision::Allow, 'resolved-session' );
+
+		$this->sut->verify_compatibility_request( self::SOURCE, self::GATEWAY_ID, array(), array( SessionVerifier::SESSION_ID_FIELD => 'body-session' ) )->reuse_decision_for( 'order-123' );
+
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'order-123' ) );
+	}
+
 	/*
 	|--------------------------------------------------------------------------
 	| Compatibility layer reference readers
@@ -661,6 +916,22 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 				},
 			)
 		);
+	}
+
+	/**
+	 * Give the verifier a new mock session verifier that returns a decision and a resolved session ID.
+	 *
+	 * @param FraudDecision $decision            The decision.
+	 * @param string        $resolved_session_id The session ID the verification resolves.
+	 * @return SessionVerifier&\PHPUnit\Framework\MockObject\MockObject
+	 */
+	private function init_session_verifier( FraudDecision $decision, string $resolved_session_id ) {
+		$session_verifier = $this->createMock( SessionVerifier::class );
+		$session_verifier->method( 'verify_session' )->willReturn( $decision );
+		$session_verifier->method( 'last_verified_session_id' )->willReturn( $resolved_session_id );
+		$this->sut->init( $session_verifier, new SessionIdNormalizer(), wc_get_container()->get( LegacyProxy::class ), new GatewayNativeSupport() );
+
+		return $session_verifier;
 	}
 
 	/**

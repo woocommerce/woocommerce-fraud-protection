@@ -139,10 +139,10 @@ Returns a [`VerifiedRequest`](#verifiedrequest). Like `verify_session()`, it nev
 public function register_reference_reader( string $gateway_id, callable $reference_reader ): void
 ```
 
-Call it once while your plugin loads. Before the plugin verifies a later submission paid with a gateway that `$gateway_id` matches, such as a checkout, Pay for order or payment-method submission, it calls `$reference_reader( array $payment_data, array $request_data, string $source )`. Return the reference the submission carries, or an empty string. The submission reuses the decision kept with `VerifiedRequest::reuse_decision_for()` instead of being verified when:
+Call it once while your plugin loads. Before the plugin verifies a later submission paid with a gateway that `$gateway_id` matches, such as a checkout, Pay for order or payment-method submission, it calls `$reference_reader( array $payment_data, array $request_data, string $source, string $kept_source )`. `$source` is the submission's source, and `$kept_source` is the source of the request whose decision is kept. Return the reference the submission carries, or an empty string, for example when the kept request is not one that this kind of submission completes. The submission reuses the decision kept with `VerifiedRequest::reuse_decision_for()` instead of being verified when:
 
 - the reference matches the one passed to `reuse_decision_for()` for a gateway that `$gateway_id` matches;
-- the cart items and quantities have not changed since `reuse_decision_for()` was called (a changed total alone does not count);
+- the cart items and quantities have not changed since the request was verified (a changed total alone does not count);
 - the submission's source differs from the source of the request that produced the decision.
 
 A decision is reused at most once. Merchant rules are still checked against the submission that reuses it: a rule that matches the submission replaces the reused decision, as for any [supplied decision](#woocommerce_fraud_protection_skip_session_verify). A reader that throws, or returns anything but a matching string, leads to a normal verification. A later call with the same `$gateway_id` replaces the reader.
@@ -159,6 +159,16 @@ wc_get_container()->get( GatewayRequestVerifier::class )->register_reference_rea
 ```
 
 The [integration guide](integration-guide.md#3-verify-the-request-and-reuse-its-decision) shows the full flow.
+
+#### store_session_id_on_order()
+
+```php
+public function store_session_id_on_order( string $gateway_id, string $reference, \WC_Order $order ): bool
+```
+
+For an order that your plugin creates from the cart and pays itself, without a checkout, Pay for order or payment-method submission, such as an order placed directly from a payment button. When `$reference` matches the one passed to the last `reuse_decision_for()` call for a gateway that `$gateway_id` matches, the session ID of that verification is stored on `$order`, as it is for an order whose submission reuses the decision. Returns `true` when the reference matched the kept decision and its session ID was written to the order's metadata.
+
+It doesn't apply the decision: stop the request on a Block when you verify it. Merchant rules are not checked again against the order. The decision stays kept, so a submission that completes the same attempt later, such as the Pay for order submission of that order, can still reuse it. It never throws.
 
 ### GatewayPaymentData
 

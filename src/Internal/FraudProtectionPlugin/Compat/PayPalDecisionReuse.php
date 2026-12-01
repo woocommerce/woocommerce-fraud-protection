@@ -15,20 +15,36 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\FraudProtectionControl
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Preserves one PayPal request decision for its matching final request.
+ * Preserves one PayPal setup-token decision for the checkout that completes it.
  *
- * Stands aside once the PayPal gateway declares `fraud_protection_checkout`.
+ * A setup token is created at checkout for a free trial, and the checkout that follows carries
+ * no reference to it, so the record is matched by the session ID and the cart.
+ *
+ * Stands aside once the PayPal gateway declares both `fraud_protection_checkout` and
+ * `fraud_protection_add_payment_method`.
  */
 class PayPalDecisionReuse {
 
-	/** Create-order verification source. */
-	public const ORDER_CREATION_SOURCE = 'paypal_express_order_creation';
+	/**
+	 * Create-order verification source.
+	 *
+	 * @deprecated 0.4.0 Use PayPalCompat::ORDER_CREATION_SOURCE.
+	 */
+	public const ORDER_CREATION_SOURCE = PayPalCompat::ORDER_CREATION_SOURCE;
 
-	/** Setup-token verification source. */
-	public const SETUP_TOKEN_CREATION_SOURCE = 'paypal_setup_token_creation';
+	/**
+	 * Setup-token verification source.
+	 *
+	 * @deprecated 0.4.0 Use PayPalCompat::SETUP_TOKEN_CREATION_SOURCE.
+	 */
+	public const SETUP_TOKEN_CREATION_SOURCE = PayPalCompat::SETUP_TOKEN_CREATION_SOURCE;
 
-	/** Vault-order verification source. */
-	public const VAULT_ORDER_CREATION_SOURCE = 'paypal_vault_order_creation';
+	/**
+	 * Vault-order verification source.
+	 *
+	 * @deprecated 0.4.0 Use PayPalCompat::VAULT_ORDER_CREATION_SOURCE.
+	 */
+	public const VAULT_ORDER_CREATION_SOURCE = PayPalCompat::VAULT_ORDER_CREATION_SOURCE;
 
 	/** PayPal Payments gateway prefix. */
 	private const PAYPAL_GATEWAY_PREFIX = 'ppcp-';
@@ -73,101 +89,7 @@ class PayPalDecisionReuse {
 	}
 
 	/**
-	 * Associate a created PayPal order with a request verification.
-	 *
-	 * @internal
-	 *
-	 * @param mixed  $order      PayPal order entity.
-	 * @param string $session_id Recorded session ID.
-	 * @param string $origin     Verification source.
-	 * @return void
-	 */
-	public function associate_created_order( $order, string $session_id, string $origin ): void {
-		try {
-			if ( '' === $session_id || ! function_exists( 'WC' ) || ! WC()->session ) {
-				return;
-			}
-
-			if ( ! is_object( $order ) || ! method_exists( $order, 'id' ) ) {
-				return;
-			}
-
-			$order_id = $order->id();
-			if ( ! is_string( $order_id ) || '' === $order_id ) {
-				return;
-			}
-
-			$record = $this->get_verified_session_record();
-			if ( null === $record || $record['session_id'] !== $session_id || $record['origin'] !== $origin ) {
-				return;
-			}
-
-			$record['order_id'] = $order_id;
-			WC()->session->set( self::VERIFICATION_RECORD_KEY, $record );
-		} catch ( \Throwable $e ) {
-			FraudProtectionController::log(
-				'warning',
-				'Associating the created PayPal order threw; leaving the verification without an associated order',
-				array(
-					'hook'              => 'woocommerce_paypal_payments_paypal_order_created',
-					'session_id'        => $session_id,
-					'exception_class'   => $e::class,
-					'exception_message' => $e->getMessage(),
-				),
-				true
-			);
-		}
-	}
-
-	/**
-	 * Read the response-backed session ID for a directly created WC order.
-	 *
-	 * This does not consume the record.
-	 *
-	 * @internal
-	 *
-	 * @return string The response-backed session ID, or an empty string when the
-	 *                stored verification cannot be trusted for this order.
-	 */
-	public function get_order_creation_session_id(): string {
-		try {
-			$record = $this->get_verified_session_record();
-			if ( null === $record ) {
-				return '';
-			}
-
-			$paypal_order_id = $this->paypal_order_id_in_session();
-			if (
-				$record['used']
-				|| self::ORDER_CREATION_SOURCE !== $record['origin']
-				|| '' === $record['order_id']
-				|| '' === $paypal_order_id
-				|| $record['order_id'] !== $paypal_order_id
-			) {
-				$this->retire_verification_record();
-				return '';
-			}
-
-			return $record['session_id'];
-		} catch ( \Throwable $e ) {
-			$this->retire_verification_record();
-			FraudProtectionController::log(
-				'warning',
-				'Reading the direct PayPal order verification record failed; the order will have no stored session',
-				array(
-					'event_source'      => self::ORDER_CREATION_SOURCE,
-					'exception_class'   => $e::class,
-					'exception_message' => $e->getMessage(),
-				),
-				true
-			);
-
-			return '';
-		}
-	}
-
-	/**
-	 * Skip redundant verification for PayPal flows handled by PayPalCompat.
+	 * Skip redundant verification for the checkout that completes a setup-token request.
 	 *
 	 * Answers requests this class already scored with the decision that scoring
 	 * produced, so one payment attempt is not scored twice; everything else is
@@ -185,7 +107,7 @@ class PayPalDecisionReuse {
 	 * @return SuppliedDecision|false The supplied result, or the value passed in to defer.
 	 */
 	public function supply_decision_for_paypal_express( SuppliedDecision|false $supplied_decision, string $source, array $request_data, string $session_id ): SuppliedDecision|false {
-		if ( in_array( $source, array( self::ORDER_CREATION_SOURCE, self::SETUP_TOKEN_CREATION_SOURCE, self::VAULT_ORDER_CREATION_SOURCE ), true ) ) {
+		if ( in_array( $source, array( PayPalCompat::ORDER_CREATION_SOURCE, PayPalCompat::SETUP_TOKEN_CREATION_SOURCE, PayPalCompat::VAULT_ORDER_CREATION_SOURCE ), true ) ) {
 			return $supplied_decision;
 		}
 
@@ -206,7 +128,7 @@ class PayPalDecisionReuse {
 			// PayPal Payments reuses its own decisions for the requests it verifies itself. The
 			// record comes from a request that PayPalCompat still verified, so it is reused here
 			// unless its origin is covered too, as when the declarations changed since.
-			if ( $this->is_native_origin( $record['origin'] ) ) {
+			if ( $this->is_native_setup_token_origin() ) {
 				return $supplied_decision;
 			}
 			if ( $record['used'] ) {
@@ -215,10 +137,7 @@ class PayPalDecisionReuse {
 			}
 
 			$resolved_session_id = $record['session_id'];
-			$matches             = self::SETUP_TOKEN_CREATION_SOURCE === $record['origin']
-				? $this->setup_record_matches( $record, $source, $session_id )
-				: $this->order_record_matches( $record, $source, $request_data, $session_id );
-			if ( ! $matches ) {
+			if ( ! $this->setup_record_matches( $record, $source, $session_id ) ) {
 				$this->retire_verification_record();
 				return $supplied_decision;
 			}
@@ -254,16 +173,15 @@ class PayPalDecisionReuse {
 	}
 
 	/**
-	 * Check whether PayPal Payments handles the requests of an origin itself.
+	 * Check whether PayPal Payments handles its setup-token requests itself.
 	 *
 	 * The same check as PayPalCompat's, on the main PayPal gateway only: the declarations of
 	 * the gateway selected at the final request don't decide who verified the recorded request.
 	 *
-	 * @param string $origin Verification source of the recorded request.
 	 * @return bool
 	 */
-	private function is_native_origin( string $origin ): bool {
-		foreach ( PayPalCompat::get_features_for_origin( $origin ) as $feature ) {
+	private function is_native_setup_token_origin(): bool {
+		foreach ( PayPalCompat::get_features_for_origin( PayPalCompat::SETUP_TOKEN_CREATION_SOURCE ) as $feature ) {
 			if ( ! $this->native_support->declared( $feature, PayPalCompat::MAIN_GATEWAY_ID ) ) {
 				return false;
 			}
@@ -273,73 +191,40 @@ class PayPalDecisionReuse {
 	}
 
 	/**
-	 * The ID of the approved PayPal order in the WC session, if one is there.
-	 *
-	 * PayPal Payments keeps its order entity under the 'ppcp' session key;
-	 * the entity is foreign code's object, so it is read defensively.
-	 *
-	 * @return string The order ID, or empty string.
-	 */
-	private function paypal_order_id_in_session(): string {
-		$ppcp_session = WC()->session->get( 'ppcp' );
-
-		if ( ! is_array( $ppcp_session ) ) {
-			return '';
-		}
-
-		$order = $ppcp_session['order'] ?? null;
-
-		if ( ! is_object( $order ) || ! method_exists( $order, 'id' ) ) {
-			return '';
-		}
-
-		$order_id = $order->id();
-
-		return is_string( $order_id ) ? $order_id : '';
-	}
-
-	/**
-	 * Store the current response-backed PayPal request decision.
+	 * Store the current response-backed setup-token decision.
 	 *
 	 * @internal
 	 *
-	 * @param string        $origin         Verification source.
-	 * @param string        $session_id     Response-backed session ID.
-	 * @param FraudDecision $decision       Applied decision.
+	 * @param string        $session_id       Response-backed session ID.
+	 * @param FraudDecision $decision         Applied decision.
 	 * @param bool          $can_store_result Whether this result can be matched by the submitted session ID.
-	 * @return bool Whether the current actionable record was stored.
 	 */
-	public function record_verification( string $origin, string $session_id, FraudDecision $decision, bool $can_store_result ): bool {
+	public function record_verification( string $session_id, FraudDecision $decision, bool $can_store_result ): void {
 		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
-			return false;
+			return;
 		}
 
-		$record = null;
-		if ( $can_store_result && '' !== $session_id && in_array( $decision, FraudDecision::ACTIONABLE, true ) ) {
+		$record    = null;
+		$cart_hash = $can_store_result && '' !== $session_id && in_array( $decision, FraudDecision::ACTIONABLE, true )
+			? $this->eligible_setup_cart_hash()
+			: '';
+		if ( '' !== $cart_hash ) {
 			$record = array(
-				'origin'     => $origin,
+				'origin'     => PayPalCompat::SETUP_TOKEN_CREATION_SOURCE,
 				'session_id' => $session_id,
 				'decision'   => $decision,
 				'used'       => false,
-				'order_id'   => '',
-				'cart_hash'  => '',
+				'cart_hash'  => $cart_hash,
 			);
-
-			if ( self::SETUP_TOKEN_CREATION_SOURCE === $origin ) {
-				$cart_hash = $this->eligible_setup_cart_hash();
-				$record    = '' === $cart_hash ? null : array_merge( $record, array( 'cart_hash' => $cart_hash ) );
-			}
 		}
 
 		WC()->session->set( self::VERIFICATION_RECORD_KEY, $record );
-
-		return null !== $record;
 	}
 
 	/**
 	 * Read the current verification record from the WC session.
 	 *
-	 * @return ?array{origin: string, session_id: string, decision: FraudDecision, used: bool, order_id: string, cart_hash: string} The record, or null.
+	 * @return ?array{origin: string, session_id: string, decision: FraudDecision, used: bool, cart_hash: string} The record, or null.
 	 */
 	private function get_verified_session_record(): ?array {
 		$stored = WC()->session->get( self::VERIFICATION_RECORD_KEY );
@@ -349,14 +234,12 @@ class PayPalDecisionReuse {
 			return null;
 		}
 
-		$origin     = $stored['origin'] ?? null;
 		$session_id = $this->session_id_normalizer->normalize_stored( $stored['session_id'] ?? null );
 		$decision   = $stored['decision'] ?? null;
 		$used       = $stored['used'] ?? null;
 
 		if (
-			! is_string( $origin )
-			|| ! in_array( $origin, array( self::ORDER_CREATION_SOURCE, self::SETUP_TOKEN_CREATION_SOURCE, self::VAULT_ORDER_CREATION_SOURCE ), true )
+			PayPalCompat::SETUP_TOKEN_CREATION_SOURCE !== ( $stored['origin'] ?? null )
 			|| '' === $session_id
 			|| ! $decision instanceof FraudDecision
 			|| ! in_array( $decision, FraudDecision::ACTIONABLE, true )
@@ -367,59 +250,20 @@ class PayPalDecisionReuse {
 		}
 
 		return array(
-			'origin'     => $origin,
+			'origin'     => PayPalCompat::SETUP_TOKEN_CREATION_SOURCE,
 			'session_id' => $session_id,
 			'decision'   => $decision,
 			'used'       => $used,
-			'order_id'   => is_string( $stored['order_id'] ?? null ) ? $stored['order_id'] : '',
 			'cart_hash'  => is_string( $stored['cart_hash'] ?? null ) ? $stored['cart_hash'] : '',
 		);
 	}
 
 	/**
-	 * Check an order record against its permitted final request.
-	 *
-	 * @param array{origin: string, session_id: string, decision: FraudDecision, used: bool, order_id: string, cart_hash: string} $record       Verification record.
-	 * @param string                                                                                                              $source       Verification source.
-	 * @param array                                                                                                               $request_data Final request data.
-	 * @param string                                                                                                              $session_id   Submitted session ID.
-	 * @return bool Whether the request matches.
-	 */
-	private function order_record_matches( array $record, string $source, array $request_data, string $session_id ): bool {
-		$allowed_sources = self::VAULT_ORDER_CREATION_SOURCE === $record['origin']
-			? array( 'shortcode_checkout', 'blocks_checkout', 'pay_for_order', 'subscriptions_change_payment' )
-			: array( 'shortcode_checkout', 'blocks_checkout', 'pay_for_order' );
-		if ( ! in_array( $source, $allowed_sources, true ) || '' === $record['order_id'] ) {
-			return false;
-		}
-
-		$payment_data = is_array( $request_data['payment_data'] ?? null ) ? $request_data['payment_data'] : array();
-		$order_id     = is_string( $payment_data['paypal_order_id'] ?? null ) ? $payment_data['paypal_order_id'] : '';
-		if ( '' !== $order_id && $record['order_id'] !== $order_id ) {
-			return false;
-		}
-
-		if ( '' === $session_id || $record['session_id'] !== $session_id ) {
-			$paypal_order_id = $this->paypal_order_id_in_session();
-
-			return self::ORDER_CREATION_SOURCE === $record['origin']
-				&& '' !== $paypal_order_id
-				&& $record['order_id'] === $paypal_order_id;
-		}
-
-		if ( '' === $order_id ) {
-			$order_id = $this->paypal_order_id_in_session();
-		}
-
-		return '' !== $order_id && $record['order_id'] === $order_id;
-	}
-
-	/**
 	 * Check a setup record against its permitted final request.
 	 *
-	 * @param array{origin: string, session_id: string, decision: FraudDecision, used: bool, order_id: string, cart_hash: string} $record Verification record.
-	 * @param string                                                                                                              $source Verification source.
-	 * @param string                                                                                                              $session_id Submitted session ID.
+	 * @param array{origin: string, session_id: string, decision: FraudDecision, used: bool, cart_hash: string} $record     Verification record.
+	 * @param string                                                                                            $source     Verification source.
+	 * @param string                                                                                            $session_id Submitted session ID.
 	 * @return bool Whether the request matches.
 	 */
 	private function setup_record_matches( array $record, string $source, string $session_id ): bool {
