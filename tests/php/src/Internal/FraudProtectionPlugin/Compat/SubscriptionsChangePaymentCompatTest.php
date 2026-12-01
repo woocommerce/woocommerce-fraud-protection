@@ -12,7 +12,6 @@ use Automattic\WooCommerce\FraudProtection\BlockedSessionMessage;
 use Automattic\WooCommerce\FraudProtection\BlackboxScriptHandler;
 use Automattic\WooCommerce\FraudProtection\MessageContext;
 use Automattic\WooCommerce\FraudProtection\NativeIntegrationRegistry;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ClassicFormDataExtractionTrait;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\ExtensionNativeSupport;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\SubscriptionsChangePaymentCompat;
 use Automattic\WooCommerce\FraudProtection\SessionVerifier;
@@ -151,16 +150,6 @@ class SubscriptionsChangePaymentCompatTest extends FraudProtectionUnitTestCase {
 				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The test inspects this redirect value through the exception.
 				throw new RedirectInterceptedException( $location );
 			}
-		);
-	}
-
-	/**
-	 * @testdox SubscriptionsChangePaymentCompat uses ClassicFormDataExtractionTrait.
-	 */
-	public function test_uses_classic_form_data_extraction_trait(): void {
-		$this->assertContains(
-			ClassicFormDataExtractionTrait::class,
-			class_uses( SubscriptionsChangePaymentCompat::class )
 		);
 	}
 
@@ -308,6 +297,73 @@ class SubscriptionsChangePaymentCompatTest extends FraudProtectionUnitTestCase {
 			->willReturn( FraudDecision::Allow );
 
 		$this->sut->verify_and_block( $subscription );
+	}
+
+	/**
+	 * @testdox The submission is verified with the session ID and the request data that ClassicFormRequestData reads from it.
+	 *
+	 * @dataProvider submitted_form_provider
+	 *
+	 * @param array $post                 The submitted form, unslashed.
+	 * @param mixed $expected_session_id  The session ID passed to SessionVerifier.
+	 * @param array $expected_request_data The request data passed to SessionVerifier.
+	 */
+	public function test_submission_is_verified_with_classic_form_request_data( array $post, $expected_session_id, array $expected_request_data ): void {
+		$this->sut->register();
+		$_POST = wp_slash( $post ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$this->session_verifier
+			->expects( $this->once() )
+			->method( 'verify_session' )
+			->with( $this->identicalTo( $expected_session_id ), 'subscriptions_change_payment', 7, $expected_request_data )
+			->willReturn( FraudDecision::Allow );
+
+		// phpcs:ignore WooCommerce.Commenting.CommentHooks.MissingHookComment -- Test invokes the Subscriptions hook.
+		do_action( 'woocommerce_subscription_change_payment_method_via_pay_shortcode', $this->create_mock_subscription( 7 ) );
+	}
+
+	/** @return array<string, array{array, mixed, array}> */
+	public function submitted_form_provider(): array {
+		return array(
+			'session ID and gateway fields' => array(
+				array(
+					'wc_fraud_protection_session_id' => 'sess-"quoted"',
+					'payment_method'                 => 'stripe',
+					'wc-stripe-payment-token'        => 'new',
+					'_wpnonce'                       => 'nonce',
+					'woocommerce_change_payment'     => '7',
+				),
+				'sess-"quoted"',
+				array(
+					'payment_method' => 'stripe',
+					'payment_data'   => array(
+						'payment_method'          => 'stripe',
+						'wc-stripe-payment-token' => 'new',
+					),
+				),
+			),
+			'reported reason'               => array(
+				array(
+					'wc_fraud_protection_session_id'       => '',
+					'wc_fraud_protection_session_id_error' => 'Timeout',
+					'payment_method'                       => 'stripe',
+				),
+				'',
+				array(
+					'payment_method'                       => 'stripe',
+					'payment_data'                         => array( 'payment_method' => 'stripe' ),
+					'wc_fraud_protection_session_id_error' => 'timeout',
+				),
+			),
+			'nothing sent by the browser'   => array(
+				array( 'payment_method' => 'stripe' ),
+				'',
+				array(
+					'payment_method'                       => 'stripe',
+					'payment_data'                         => array( 'payment_method' => 'stripe' ),
+					'wc_fraud_protection_session_id_error' => 'not_submitted',
+				),
+			),
+		);
 	}
 
 	/**

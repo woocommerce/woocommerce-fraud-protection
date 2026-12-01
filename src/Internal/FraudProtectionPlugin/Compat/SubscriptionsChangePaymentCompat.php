@@ -9,11 +9,11 @@ namespace Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat;
 
 use Automattic\WooCommerce\FraudProtection\BlockedSessionMessage;
 use Automattic\WooCommerce\FraudProtection\BlackboxScriptHandler;
+use Automattic\WooCommerce\FraudProtection\ClassicFormRequestData;
 use Automattic\WooCommerce\FraudProtection\FraudProtectionIntegration;
 use Automattic\WooCommerce\FraudProtection\MessageContext;
 use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
 use Automattic\WooCommerce\FraudProtection\SessionVerifier;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ClassicFormDataExtractionTrait;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -61,8 +61,6 @@ defined( 'ABSPATH' ) || exit;
  * of another integration, keeps this layer on.
  */
 class SubscriptionsChangePaymentCompat {
-
-	use ClassicFormDataExtractionTrait;
 
 	/**
 	 * Source identifier for verify requests from this compat layer.
@@ -185,14 +183,15 @@ class SubscriptionsChangePaymentCompat {
 			return;
 		}
 
-		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified by Subscriptions handler.
-		$request_data = $this->build_request_data( $_POST );
+		// Read the submission through the public API, as Subscriptions would in a native integration.
+		$form_request_data = new ClassicFormRequestData();
 
 		$decision = $this->session_verifier->verify_session(
-			$this->get_submitted_session_id(),
+			$form_request_data->get_submitted_session_id(),
 			self::SOURCE,
 			$subscription->get_id(),
-			$request_data
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified by Subscriptions handler.
+			$form_request_data->build_request_data( $_POST )
 		);
 
 		if ( FraudDecision::Block === $decision ) {
