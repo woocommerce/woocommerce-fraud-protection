@@ -7,7 +7,7 @@ declare( strict_types=1 );
 
 namespace Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat;
 
-use Automattic\WooCommerce\FraudProtection\FraudProtectionFeature;
+use Automattic\WooCommerce\FraudProtection\GatewayPaymentData;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentInstrumentData;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMethodData;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMode;
@@ -17,41 +17,43 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Resolves the PayPal Payments merchant identifier and transaction mode into PaymentMethodData.
  *
- * This compat resolves saved wallet data and the PayPal merchant identifier and transaction mode.
- * Stands aside once the gateway declares `fraud_protection_payment_data`.
+ * Registers through {@see GatewayPaymentData} as PayPal Payments itself would, for every
+ * `ppcp-*` gateway, and resolves saved wallet data and the PayPal merchant identifier and
+ * transaction mode. GatewayPaymentData stands it aside once PayPal Payments registers its own
+ * resolver, or the attempt's gateway or the main gateway declares `fraud_protection_payment_data`.
  */
 class PayPalPaymentDataCompat {
 
 	/**
-	 * Gateway ID prefix shared by all PayPal Payments gateways.
+	 * Pattern of the IDs of all PayPal Payments gateways, such as `ppcp-gateway` and `ppcp-credit-card-gateway`.
 	 *
 	 * @var string
 	 */
-	private const GATEWAY_PREFIX = 'ppcp-';
+	private const GATEWAY_ID_PATTERN = 'ppcp-*';
 
 	/**
-	 * Main PayPal Payments gateway ID.
+	 * Main PayPal Payments gateway ID, whose declaration covers the whole family.
 	 *
 	 * @var string
 	 */
 	private const MAIN_GATEWAY_ID = 'ppcp-gateway';
 
 	/**
-	 * Native gateway support lookup.
+	 * Gateway payment data service.
 	 *
-	 * @var GatewayNativeSupport
+	 * @var GatewayPaymentData
 	 */
-	private GatewayNativeSupport $native_support;
+	private GatewayPaymentData $gateway_payment_data;
 
 	/**
 	 * Initialize with dependencies.
 	 *
 	 * @internal
 	 *
-	 * @param GatewayNativeSupport $native_support Native gateway support lookup.
+	 * @param GatewayPaymentData $gateway_payment_data Gateway payment data service.
 	 */
-	final public function init( GatewayNativeSupport $native_support ): void {
-		$this->native_support = $native_support;
+	final public function init( GatewayPaymentData $gateway_payment_data ): void {
+		$this->gateway_payment_data = $gateway_payment_data;
 	}
 
 	/**
@@ -77,32 +79,24 @@ class PayPalPaymentDataCompat {
 	);
 
 	/**
-	 * Register the filter callback.
+	 * Register the resolver for the PayPal Payments gateways.
 	 *
 	 * @return void
 	 */
 	public function register(): void {
-		add_filter( 'woocommerce_fraud_protection_resolved_payment_data', array( $this, 'resolve' ), 10, 2 );
+		$this->gateway_payment_data->register_compatibility_resolver( self::GATEWAY_ID_PATTERN, array( $this, 'resolve' ), self::MAIN_GATEWAY_ID );
 	}
 
 	/**
-	 * Resolve PayPal payment data.
+	 * Resolve the payment data of an attempt paid with a PayPal Payments gateway.
 	 *
 	 * @internal
 	 *
-	 * @param PaymentMethodData $resolved               Previously resolved data.
 	 * @param array             $checkout_payment_fields Flat key-value map of checkout payment fields.
-	 * @return PaymentMethodData Resolved data, or pass-through.
+	 * @param PaymentMethodData $resolved                Previously resolved data.
+	 * @return PaymentMethodData Resolved data.
 	 */
-	public function resolve( PaymentMethodData $resolved, array $checkout_payment_fields = array() ): PaymentMethodData {
-		if ( ! $this->is_paypal_gateway( $resolved->get_gateway() ) ) {
-			return $resolved;
-		}
-
-		if ( $this->native_support->declared( FraudProtectionFeature::PAYMENT_DATA, $resolved->get_gateway(), self::MAIN_GATEWAY_ID ) ) {
-			return $resolved;
-		}
-
+	public function resolve( array $checkout_payment_fields, PaymentMethodData $resolved ): PaymentMethodData {
 		$transaction_mode    = $this->resolve_transaction_mode();
 		$merchant_identifier = $this->resolve_merchant_identifier();
 		$token               = $this->resolve_saved_token( $resolved->get_gateway(), $checkout_payment_fields );
@@ -260,15 +254,5 @@ class PayPalPaymentDataCompat {
 		} catch ( \Throwable $e ) {
 			return PaymentMode::Unknown;
 		}
-	}
-
-	/**
-	 * Check if the payment method belongs to PayPal Payments.
-	 *
-	 * @param string $payment_method The gateway ID.
-	 * @return bool
-	 */
-	private function is_paypal_gateway( string $payment_method ): bool {
-		return str_starts_with( $payment_method, self::GATEWAY_PREFIX );
 	}
 }
