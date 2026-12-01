@@ -239,6 +239,8 @@ add_action(
 
 The checkout that follows then posts `my_gateway_order_id`, where the reader you passed to `register_reference_reader()` finds it.
 
+When your plugin creates the WooCommerce order from the cart and pays it itself, with no checkout or Pay for order submission, call [`store_session_id_on_order()`](api-reference.md#store_session_id_on_order) with your gateway ID, the reference and the new order, so the order is linked to the verification of its attempt.
+
 These requests include one that creates the order without `WC_Checkout::process_checkout()`, even when it fires WooCommerce's validation hooks: Fraud Protection doesn't verify it for you. They don't include an authorization that your provider's browser SDK performs before the normal checkout submission, because that submission is verified.
 
 ### Add payment method requests

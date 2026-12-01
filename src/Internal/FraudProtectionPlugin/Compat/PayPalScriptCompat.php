@@ -45,9 +45,9 @@ class PayPalScriptCompat {
 	 * PayPal Payments endpoints that the interceptor can handle, keyed by the verification source of their requests.
 	 */
 	private const ENDPOINTS_BY_ORIGIN = array(
-		PayPalDecisionReuse::ORDER_CREATION_SOURCE       => 'ppc-create-order',
-		PayPalDecisionReuse::SETUP_TOKEN_CREATION_SOURCE => 'ppc-create-setup-token',
-		PayPalDecisionReuse::VAULT_ORDER_CREATION_SOURCE => 'ppc-vault-create-order',
+		PayPalCompat::ORDER_CREATION_SOURCE       => 'ppc-create-order',
+		PayPalCompat::SETUP_TOKEN_CREATION_SOURCE => 'ppc-create-setup-token',
+		PayPalCompat::VAULT_ORDER_CREATION_SOURCE => 'ppc-vault-create-order',
 	);
 
 	/**
