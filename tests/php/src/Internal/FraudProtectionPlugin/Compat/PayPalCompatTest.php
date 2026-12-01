@@ -166,6 +166,22 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A create-order decision is still reused when only another PayPal gateway declares native checkout support, as the request was still verified here.
+	 */
+	public function test_create_order_decision_is_reused_when_only_another_paypal_gateway_declares_native_checkout(): void {
+		$this->register_payment_gateways(
+			new FakeNativeGateway( 'ppcp-gateway', array() ),
+			new FakeNativeGateway( 'ppcp-credit-card-gateway', array( FraudProtectionFeature::CHECKOUT ) )
+		);
+		$this->keep_create_order_decision( 'PP-123' );
+
+		$supplied = $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'PP-123' ), 'ppcp-credit-card-gateway' );
+
+		$this->assertInstanceOf( SuppliedDecision::class, $supplied );
+		$this->assertSame( FraudDecision::Allow, $supplied->decision );
+	}
+
+	/**
 	 * @testdox The setup-token request stands aside only when both checkout and add-payment-method support are declared.
 	 *
 	 * @dataProvider setup_token_declaration_provider

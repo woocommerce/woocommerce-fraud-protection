@@ -198,11 +198,12 @@ class PayPalCompat {
 		add_action( 'woocommerce_paypal_payments_woocommerce_order_created_from_cart', array( $this, 'persist_session_id_to_wc_order' ) );
 		add_filter( 'ppcp_request_args', array( $this, 'verify_protected_paypal_request' ), 10, 2 );
 
+		// No features: the reader checks the main gateway's declarations itself, as is_native() does,
+		// because those decide whether this class verified the request whose decision is kept.
 		$this->gateway_request_verifier->register_compatibility_reference_reader(
 			self::GATEWAY_ID_PATTERN,
-			array( FraudProtectionFeature::CHECKOUT ),
-			array( $this, 'read_paypal_order_id' ),
-			self::MAIN_GATEWAY_ID
+			array(),
+			array( $this, 'read_paypal_order_id' )
 		);
 	}
 
@@ -410,6 +411,10 @@ class PayPalCompat {
 	 * order in the WooCommerce session. A decision kept for a vault order also reaches the
 	 * Subscriptions change-payment-method submission.
 	 *
+	 * Stands aside once the main PayPal gateway declares `fraud_protection_checkout`, whichever
+	 * PayPal gateway the submission pays with, since only then does PayPal Payments verify the
+	 * requests that this class verifies otherwise.
+	 *
 	 * @internal
 	 *
 	 * @param array  $payment_data Payment data of the submission.
@@ -419,6 +424,10 @@ class PayPalCompat {
 	 * @return string The PayPal order ID, or an empty string.
 	 */
 	public function read_paypal_order_id( array $payment_data, array $request_data, string $source, string $kept_source = '' ): string {
+		if ( $this->is_native( self::ORDER_CREATION_SOURCE ) ) {
+			return '';
+		}
+
 		$completion_sources = self::VAULT_ORDER_CREATION_SOURCE === $kept_source
 			? array_merge( self::ORDER_COMPLETION_SOURCES, array( self::CHANGE_PAYMENT_METHOD_SOURCE ) )
 			: self::ORDER_COMPLETION_SOURCES;
