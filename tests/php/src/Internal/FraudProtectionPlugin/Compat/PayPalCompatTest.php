@@ -1410,9 +1410,43 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'blocks_checkout', array() ) );
 	}
 
+	/**
+	 * @testdox PayPal responses before the exchange, outside the exchange of the setup token, leave the decision with the setup token.
+	 *
+	 * @dataProvider unrelated_vault_response_before_exchange_provider
+	 *
+	 * @param string $action The PayPal Payments action that is running.
+	 * @param string $path   The PayPal API path.
+	 * @param array  $args   The request arguments.
+	 */
+	public function test_unrelated_paypal_responses_before_the_exchange_are_ignored( string $action, string $path, array $args ): void {
+		$this->verify_setup_token_request_and_create_token( 'SETUP-1' );
+
+		$this->run_paypal_response( $action, $path, self::vault_token_response( 'PAY-2' ), $args );
+		$this->exchange_setup_token( 'SETUP-1', 'PAY-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/** @return array<string, array{string, string, array}> */
+	public function unrelated_vault_response_before_exchange_provider(): array {
+		return self::unrelated_vault_responses( 'SETUP-1' );
+	}
+
 	/** @return array<string, array{string, string, array}> */
 	public function unrelated_vault_response_provider(): array {
-		$exchange = self::exchange_request_args( 'PAY-1' );
+		return self::unrelated_vault_responses( 'PAY-1' );
+	}
+
+	/**
+	 * Build PayPal responses that must not move a kept decision.
+	 *
+	 * @param string $kept_reference The reference the decision is kept with, which the requests name.
+	 * @return array<string, array{string, string, array}>
+	 */
+	private static function unrelated_vault_responses( string $kept_reference ): array {
+		$exchange = self::exchange_request_args( $kept_reference );
 
 		return array(
 			'exchange of another setup token' => array( 'wc_ajax_ppc-update-customer-id', '/v3/vault/payment-tokens', self::exchange_request_args( 'SETUP-OTHER' ) ),
