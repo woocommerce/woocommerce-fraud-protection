@@ -82,6 +82,13 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	private GatewayRequestVerifier $gateway_request_verifier;
 
 	/**
+	 * WooCommerce payment tokens that the test created, deleted in tearDown().
+	 *
+	 * @var \WC_Payment_Token[]
+	 */
+	private array $wc_tokens = array();
+
+	/**
 	 * Set up test fixtures.
 	 */
 	public function setUp(): void {
@@ -126,6 +133,10 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		PayPalPPCPStub::set_error( null );
 		PayPalJsonResponseCapture::reset();
 		$this->reset_fraud_protection_scripts();
+		foreach ( $this->wc_tokens as $wc_token ) {
+			$wc_token->delete( true );
+		}
+		$this->wc_tokens = array();
 
 		$session = $this->get_original_woocommerce_session();
 		if ( $session ) {
@@ -1085,11 +1096,10 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	 */
 	public function test_setup_token_decision_is_reused_once_by_the_free_trial_checkout( string $source, string $exchange_action, string $token_kind ): void {
 		$this->keep_setup_token_decision( 'PAY-1', $exchange_action );
-		$wc_token = null;
 		if ( 'guest' === $token_kind ) {
 			$this->set_guest_free_trial_token( 'PAY-1' );
 		} else {
-			$wc_token = $this->set_card_free_trial_token( 'PAY-1' );
+			$this->set_card_free_trial_token( 'PAY-1' );
 		}
 
 		$supplied = $this->supply( $source, array() );
@@ -1098,7 +1108,6 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( FraudDecision::Allow, $supplied->decision );
 		$this->assertSame( 'response-session', $supplied->session_id_for_order );
 		$this->assertFalse( $this->supply( $source, array() ), 'The decision is used up' );
-		$wc_token?->delete( true );
 	}
 
 	/** @return array<string, array{string, string, string}> */
@@ -1369,6 +1378,34 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A setup-token decision is not reused when the free-trial payment token that PayPal Payments keeps in the session is unusable.
+	 *
+	 * @dataProvider malformed_free_trial_token_provider
+	 *
+	 * @param string $key   The session key.
+	 * @param mixed  $value The session value.
+	 */
+	public function test_malformed_free_trial_token_is_not_reused( string $key, $value ): void {
+		$this->keep_setup_token_decision( 'PAY-1' );
+		WC()->session->set( $key, $value );
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/** @return array<string, array{string, mixed}> */
+	public function malformed_free_trial_token_provider(): array {
+		return array(
+			'guest token without ID'         => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, (object) array( 'status' => 'CREATED' ) ),
+			'guest token with non-string ID' => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, (object) array( 'id' => 123 ) ),
+			'guest token as an array'        => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, array( 'id' => 'PAY-1' ) ),
+			'non-numeric card token'         => array( self::CARD_FREE_TRIAL_TOKEN_KEY, 'PAY-1' ),
+			'zero card token'                => array( self::CARD_FREE_TRIAL_TOKEN_KEY, 0 ),
+			'negative card token'            => array( self::CARD_FREE_TRIAL_TOKEN_KEY, -1 ),
+			'unknown card token'             => array( self::CARD_FREE_TRIAL_TOKEN_KEY, PHP_INT_MAX ),
+		);
+	}
+
+	/**
 	 * @testdox A setup-token decision is not reused or moved once the main PayPal gateway declares both checkout and add-payment-method support.
 	 *
 	 * @dataProvider declaration_moment_provider
@@ -1485,10 +1522,11 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	/**
 	 * Keep a logged-in customer's free-trial card in the WooCommerce session, as PayPal Payments does.
 	 *
+	 * The WooCommerce token is deleted in tearDown().
+	 *
 	 * @param string $payment_token_id The payment token the WooCommerce token holds.
-	 * @return \WC_Payment_Token_CC The WooCommerce token, for the test to delete.
 	 */
-	private function set_card_free_trial_token( string $payment_token_id ): \WC_Payment_Token_CC {
+	private function set_card_free_trial_token( string $payment_token_id ): void {
 		$wc_token = new \WC_Payment_Token_CC();
 		$wc_token->set_token( $payment_token_id );
 		$wc_token->set_gateway_id( 'ppcp-credit-card-gateway' );
@@ -1498,9 +1536,8 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$wc_token->set_expiry_year( '2099' );
 		$wc_token->set_user_id( 1 );
 		$wc_token->save();
+		$this->wc_tokens[] = $wc_token;
 		WC()->session->set( self::CARD_FREE_TRIAL_TOKEN_KEY, $wc_token->get_id() );
-
-		return $wc_token;
 	}
 
 	/**
