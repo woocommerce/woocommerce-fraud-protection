@@ -24,6 +24,12 @@ WP_TESTS_DIR=${WP_TESTS_DIR-$TMPDIR/wordpress-tests-lib}
 WP_CORE_DIR=${WP_CORE_DIR-$TMPDIR/wordpress/}
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
+# WP-CLI 3.0 skips the cron run after WooCommerce is installed, and the first
+# command after it then prints nothing, so the WooCommerce version can't be read.
+# Update this version on purpose, after the install works with the new one.
+WP_CLI_VERSION=2.12.0
+WP_CLI_PHAR="$TMPDIR/wp-cli-$WP_CLI_VERSION.phar"
+
 download() {
 	if [ $(which curl) ]; then
 		curl -sL "$1" > "$2";
@@ -36,10 +42,16 @@ wp() {
 	WORKING_DIR="$PWD"
 	cd "$WP_CORE_DIR"
 
-	if [ ! -f $TMPDIR/wp-cli.phar ]; then
-		download https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar "$TMPDIR/wp-cli.phar"
+	if [ ! -f "$WP_CLI_PHAR" ]; then
+		# Keep the phar only when the download succeeds, so a failed download is retried on the next run.
+		if ! curl -fsSL -o "$WP_CLI_PHAR.part" "https://github.com/wp-cli/wp-cli/releases/download/v$WP_CLI_VERSION/wp-cli-$WP_CLI_VERSION.phar"; then
+			rm -f "$WP_CLI_PHAR.part"
+			echo "Could not download WP-CLI $WP_CLI_VERSION." >&2
+			exit 1
+		fi
+		mv "$WP_CLI_PHAR.part" "$WP_CLI_PHAR"
 	fi
-	php "$TMPDIR/wp-cli.phar" "$@"
+	php "$WP_CLI_PHAR" "$@"
 
 	cd "$WORKING_DIR"
 }
