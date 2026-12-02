@@ -527,6 +527,47 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox An earlier supplied decision is returned unchanged and uses up the matching decision of a source registered for it.
+	 *
+	 * @dataProvider decision_provider
+	 *
+	 * @param FraudDecision $earlier_decision The decision an earlier callback supplied.
+	 */
+	public function test_earlier_supplied_decision_uses_up_the_decision_of_a_registered_source( FraudDecision $earlier_decision ): void {
+		$this->sut->register_compatibility_source_used_up_by_earlier_decisions( self::SOURCE );
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'order-123' );
+		$earlier = new SuppliedDecision( $earlier_decision );
+
+		$this->assertSame( $earlier, $this->sut->supply_reused_decision( $earlier, 'shortcode_checkout', $this->request_data( 'order-123' ) ) );
+		$this->assertFalse( $this->supply( 'order-123' ), 'The decision is used up' );
+	}
+
+	/**
+	 * @testdox An earlier supplied decision leaves the decision of a registered source in place for a submission without its reference, or of another source.
+	 *
+	 * @dataProvider unmatched_registered_source_provider
+	 *
+	 * @param string $registered_source The registered source.
+	 * @param string $reference         The reference the submission carries.
+	 */
+	public function test_earlier_supplied_decision_leaves_unmatched_decisions( string $registered_source, string $reference ): void {
+		$this->sut->register_compatibility_source_used_up_by_earlier_decisions( $registered_source );
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'order-123' );
+		$earlier = new SuppliedDecision( FraudDecision::Block );
+
+		$this->assertSame( $earlier, $this->sut->supply_reused_decision( $earlier, 'shortcode_checkout', $this->request_data( $reference ) ) );
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'order-123' ) );
+	}
+
+	/** @return array<string, array{string, string}> */
+	public function unmatched_registered_source_provider(): array {
+		return array(
+			'another reference' => array( self::SOURCE, 'order-456' ),
+			'another source'    => array( 'other_source', 'order-123' ),
+		);
+	}
+
+	/**
 	 * @testdox A throwing reference reader leads to a normal verification and a forwarded warning.
 	 */
 	public function test_throwing_reader_verifies_normally(): void {

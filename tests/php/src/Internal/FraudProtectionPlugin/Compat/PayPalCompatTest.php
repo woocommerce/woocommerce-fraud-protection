@@ -1378,6 +1378,41 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A free-trial checkout that an earlier callback decides keeps that decision and uses up the setup-token decision.
+	 *
+	 * @dataProvider decision_provider
+	 *
+	 * @param FraudDecision $earlier_decision The decision an earlier callback supplied.
+	 */
+	public function test_earlier_decision_uses_up_the_setup_token_decision( FraudDecision $earlier_decision ): void {
+		$this->keep_setup_token_decision( 'PAY-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+		$earlier = new SuppliedDecision( $earlier_decision );
+
+		$this->assertSame( $earlier, $this->supply( 'blocks_checkout', array(), 'ppcp-gateway', $earlier ) );
+		$this->assertFalse( $this->supply( 'blocks_checkout', array() ), 'The setup-token decision is used up' );
+	}
+
+	/** @return array<string, array{FraudDecision}> */
+	public function decision_provider(): array {
+		return array(
+			'Allow' => array( FraudDecision::Allow ),
+			'Block' => array( FraudDecision::Block ),
+		);
+	}
+
+	/**
+	 * @testdox A checkout that an earlier callback decides leaves a PayPal order's decision in place.
+	 */
+	public function test_earlier_decision_leaves_the_order_decision_in_place(): void {
+		$this->keep_create_order_decision( 'ORDER-1' );
+		$earlier = new SuppliedDecision( FraudDecision::Block );
+
+		$this->assertSame( $earlier, $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'ORDER-1' ), 'ppcp-gateway', $earlier ) );
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'blocks_checkout', array( 'paypal_order_id' => 'ORDER-1' ) ) );
+	}
+
+	/**
 	 * @testdox A setup-token decision is not reused when the free-trial payment token that PayPal Payments keeps in the session is unusable.
 	 *
 	 * @dataProvider malformed_free_trial_token_provider
@@ -1622,14 +1657,15 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	/**
 	 * Ask the gateway request verifier for a kept decision, as the skip filter does before a submission is verified.
 	 *
-	 * @param string $source       Verification source of the submission.
-	 * @param array  $payment_data Payment data of the submission.
-	 * @param string $gateway_id   Gateway of the submission.
+	 * @param string                 $source       Verification source of the submission.
+	 * @param array                  $payment_data Payment data of the submission.
+	 * @param string                 $gateway_id   Gateway of the submission.
+	 * @param SuppliedDecision|false $earlier      What an earlier skip-filter callback supplied.
 	 * @return mixed The supplied decision, or false.
 	 */
-	private function supply( string $source, array $payment_data, string $gateway_id = 'ppcp-gateway' ) {
+	private function supply( string $source, array $payment_data, string $gateway_id = 'ppcp-gateway', SuppliedDecision|false $earlier = false ) {
 		return $this->gateway_request_verifier->supply_reused_decision(
-			false,
+			$earlier,
 			$source,
 			array(
 				'payment_method' => $gateway_id,

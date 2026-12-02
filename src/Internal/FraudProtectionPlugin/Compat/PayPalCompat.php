@@ -202,6 +202,9 @@ class PayPalCompat {
 			array(),
 			array( $this, 'read_reference' )
 		);
+		// The checkout that completes a free trial uses up its setup-token decision, even when an earlier
+		// callback decides that checkout.
+		$this->gateway_request_verifier->register_compatibility_source_used_up_by_earlier_decisions( self::SETUP_TOKEN_CREATION_SOURCE );
 	}
 
 	/**

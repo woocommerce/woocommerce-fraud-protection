@@ -83,6 +83,13 @@ class GatewayRequestVerifier {
 	private array $compatibility_reference_readers = array();
 
 	/**
+	 * Verification sources registered through {@see register_compatibility_source_used_up_by_earlier_decisions()}.
+	 *
+	 * @var string[]
+	 */
+	private array $sources_used_up_by_earlier_decisions = array();
+
+	/**
 	 * Native gateway support checker.
 	 *
 	 * @var GatewayNativeSupport
@@ -334,6 +341,24 @@ class GatewayRequestVerifier {
 	}
 
 	/**
+	 * Use up the decisions kept for a compatibility layer's requests even when an earlier callback decides the submission.
+	 *
+	 * Without this, a submission that an earlier `woocommerce_fraud_protection_skip_session_verify`
+	 * callback already supplied a decision for leaves the kept decision in place. With it, a kept
+	 * decision of a request with `$source` is used up by the submission that carries its reference,
+	 * and the earlier callback's decision stands.
+	 *
+	 * @internal
+	 *
+	 * @param string $source Verification source of the compatibility layer's request.
+	 */
+	public function register_compatibility_source_used_up_by_earlier_decisions( string $source ): void {
+		if ( ! in_array( $source, $this->sources_used_up_by_earlier_decisions, true ) ) {
+			$this->sources_used_up_by_earlier_decisions[] = $source;
+		}
+	}
+
+	/**
 	 * Find the reference reader for a gateway's submissions.
 	 *
 	 * @param string $gateway_id The submission's gateway.
@@ -388,6 +413,10 @@ class GatewayRequestVerifier {
 	/**
 	 * Supply a reusable decision to the submission that carries its reference.
 	 *
+	 * What an earlier callback returned always stands. The decision it would replace is still used
+	 * up when it was kept for a source registered through
+	 * {@see register_compatibility_source_used_up_by_earlier_decisions()}.
+	 *
 	 * @internal
 	 *
 	 * @param mixed $supplied_decision The filter's default (false), or what an earlier callback returned.
@@ -396,7 +425,8 @@ class GatewayRequestVerifier {
 	 * @return mixed The reused decision, or the incoming value to verify normally.
 	 */
 	public function supply_reused_decision( $supplied_decision, $source, $request_data ) {
-		if ( false !== $supplied_decision || ! is_string( $source ) || ! is_array( $request_data ) ) {
+		$decided_earlier = false !== $supplied_decision;
+		if ( ( $decided_earlier && array() === $this->sources_used_up_by_earlier_decisions ) || ! is_string( $source ) || ! is_array( $request_data ) ) {
 			return $supplied_decision;
 		}
 
@@ -423,7 +453,10 @@ class GatewayRequestVerifier {
 				return $supplied_decision;
 			}
 
-			if ( $record['source'] === $source ) {
+			if (
+				$record['source'] === $source
+				|| ( $decided_earlier && ! in_array( $record['source'], $this->sources_used_up_by_earlier_decisions, true ) )
+			) {
 				return $supplied_decision;
 			}
 
@@ -436,6 +469,10 @@ class GatewayRequestVerifier {
 			// One use only: the decision belongs to this attempt alone.
 			unset( $records[ $record_key ] );
 			$this->set_reusable_decisions( $records );
+
+			if ( $decided_earlier ) {
+				return $supplied_decision;
+			}
 
 			// Changed cart items make a new attempt, which is verified normally.
 			if ( self::get_cart_items_hash() !== $record['cart_hash'] ) {
