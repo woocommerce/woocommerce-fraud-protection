@@ -89,6 +89,13 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	private array $wc_tokens = array();
 
 	/**
+	 * The plugin's own PayPalCompat `http_response` callbacks that setUp() unhooked, by priority, which tearDown() restores.
+	 *
+	 * @var array<int, callable[]>
+	 */
+	private array $unhooked_response_filters = array();
+
+	/**
 	 * Set up test fixtures.
 	 */
 	public function setUp(): void {
@@ -110,6 +117,18 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 			->method( 'get_plaintext' )
 			->willReturn( 'We are unable to process this request online. Please contact support (test@example.com) to complete your purchase.' );
 
+		// Only the instance under test may act on PayPal responses: the plugin's own one moves the same kept decision.
+		global $wp_filter;
+		$response_callbacks = isset( $wp_filter['http_response'] ) ? $wp_filter['http_response']->callbacks : array();
+		foreach ( $response_callbacks as $priority => $callbacks ) {
+			foreach ( $callbacks as $callback ) {
+				if ( is_array( $callback['function'] ) && $callback['function'][0] instanceof PayPalCompat ) {
+					remove_filter( 'http_response', $callback['function'], $priority );
+					$this->unhooked_response_filters[ $priority ][] = $callback['function'];
+				}
+			}
+		}
+
 		$session_id_normalizer = new SessionIdNormalizer();
 
 		$this->gateway_request_verifier = new GatewayRequestVerifier();
@@ -129,6 +148,17 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	 * Tear down after each test.
 	 */
 	public function tearDown(): void {
+		remove_action( 'woocommerce_paypal_payments_create_order_request_started', array( $this->sut, 'verify_and_block_create_order' ) );
+		remove_action( 'woocommerce_paypal_payments_paypal_order_created', array( $this->sut, 'associate_paypal_order_with_verification' ) );
+		remove_action( 'woocommerce_paypal_payments_woocommerce_order_created_from_cart', array( $this->sut, 'persist_session_id_to_wc_order' ) );
+		remove_filter( 'ppcp_request_args', array( $this->sut, 'verify_protected_paypal_request' ), 10 );
+		remove_filter( 'http_response', array( $this->sut, 'keep_setup_token_decision' ), 10 );
+		foreach ( $this->unhooked_response_filters as $priority => $callbacks ) {
+			foreach ( $callbacks as $callback ) {
+				add_filter( 'http_response', $callback, $priority, 3 );
+			}
+		}
+		$this->unhooked_response_filters = array();
 		PayPalContainerStub::reset();
 		PayPalPPCPStub::set_error( null );
 		PayPalJsonResponseCapture::reset();
@@ -1375,6 +1405,79 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	public function test_mixed_http_response_inputs_pass_through(): void {
 		$this->assertSame( 'invalid', $this->sut->keep_setup_token_decision( 'invalid', array(), 'https://api-m.paypal.com/v3/vault/setup-tokens' ) );
 		$this->assertSame( array( 'response' ), $this->sut->keep_setup_token_decision( array( 'response' ) ), 'A call without the request arguments and URL passes the response through' );
+	}
+
+	/**
+	 * @testdox A free-trial exchange that moves no setup-token decision is logged locally.
+	 *
+	 * @dataProvider unmoved_exchange_provider
+	 *
+	 * @param string $payment_token_id The payment token PayPal returns, or an empty string for a failed exchange.
+	 * @param array  $args             The exchange request arguments.
+	 */
+	public function test_unmoved_free_trial_exchange_is_logged( string $payment_token_id, array $args ): void {
+		$this->verify_setup_token_request_and_create_token( 'SETUP-1' );
+
+		$this->run_paypal_response( 'wc_ajax_ppc-update-customer-id', '/v3/vault/payment-tokens', self::vault_token_response( $payment_token_id, '' === $payment_token_id ? 422 : 201 ), $args );
+
+		$this->assertLogged(
+			'info',
+			'No PayPal setup-token decision was moved to the payment token of a free trial',
+			array(
+				'event_source' => PayPalCompat::SETUP_TOKEN_CREATION_SOURCE,
+				'payment_type' => 'ppcp-gateway',
+			),
+			false
+		);
+	}
+
+	/** @return array<string, array{string, array}> */
+	public function unmoved_exchange_provider(): array {
+		return array(
+			'failed exchange'         => array( '', self::exchange_request_args( 'SETUP-1' ) ),
+			'another setup token'     => array( 'PAY-1', self::exchange_request_args( 'SETUP-OTHER' ) ),
+			'unreadable request body' => array(
+				'PAY-1',
+				array(
+					'method' => 'POST',
+					'body'   => '{',
+				),
+			),
+		);
+	}
+
+	/**
+	 * @testdox An exchange that moves the setup-token decision, or that is not for a free trial, logs nothing.
+	 *
+	 * @dataProvider quiet_exchange_provider
+	 *
+	 * @param string $setup_token_id The setup token the exchange names.
+	 * @param string $total          The cart total at the exchange.
+	 */
+	public function test_moved_or_paid_exchange_logs_nothing( string $setup_token_id, string $total ): void {
+		$this->verify_setup_token_request_and_create_token( 'SETUP-1' );
+		$this->set_setup_cart( $total );
+		$spy = $this->spy_on_controller_logging();
+
+		$this->exchange_setup_token( $setup_token_id, 'PAY-1' );
+
+		$this->assertSame(
+			array(),
+			array_values(
+				array_filter(
+					$spy->entries,
+					static fn( array $entry ): bool => false !== strpos( $entry['message'], 'No PayPal setup-token decision was moved' )
+				)
+			)
+		);
+	}
+
+	/** @return array<string, array{string, string}> */
+	public function quiet_exchange_provider(): array {
+		return array(
+			'moved decision'       => array( 'SETUP-1', '0' ),
+			'not for a free trial' => array( 'SETUP-OTHER', '10' ),
+		);
 	}
 
 	/**

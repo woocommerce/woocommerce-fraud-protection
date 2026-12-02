@@ -692,6 +692,9 @@ class PayPalCompat {
 	/**
 	 * Move the decision kept with a setup token to the payment token that PayPal exchanged it for.
 	 *
+	 * When the exchange is for a free trial and no decision is moved, for example because the
+	 * request or response can't be read, this is logged locally: the checkout is verified again.
+	 *
 	 * @param array $response HTTP response.
 	 * @param array $args     HTTP request arguments.
 	 */
@@ -700,15 +703,23 @@ class PayPalCompat {
 			return;
 		}
 
-		$body           = is_string( $args['body'] ?? null ) ? json_decode( $args['body'], true ) : null;
-		$setup_token_id = is_array( $body ) ? ( $body['payment_source']['token']['id'] ?? null ) : null;
-		if ( ! is_string( $setup_token_id ) || '' === $setup_token_id ) {
-			return;
-		}
-
+		$body             = is_string( $args['body'] ?? null ) ? json_decode( $args['body'], true ) : null;
+		$setup_token_id   = is_array( $body ) ? ( $body['payment_source']['token']['id'] ?? null ) : null;
 		$payment_token_id = self::read_created_vault_token_id( $response );
-		if ( '' !== $payment_token_id ) {
-			$this->gateway_request_verifier->move_kept_decision( self::MAIN_GATEWAY_ID, $setup_token_id, $payment_token_id );
+
+		$moved = is_string( $setup_token_id )
+			&& '' !== $setup_token_id
+			&& '' !== $payment_token_id
+			&& $this->gateway_request_verifier->move_kept_decision( self::MAIN_GATEWAY_ID, $setup_token_id, $payment_token_id );
+		if ( ! $moved && $this->is_free_trial_cart() ) {
+			FraudProtectionController::log(
+				'info',
+				'No PayPal setup-token decision was moved to the payment token of a free trial; the checkout will be verified',
+				array(
+					'event_source' => self::SETUP_TOKEN_CREATION_SOURCE,
+					'payment_type' => self::MAIN_GATEWAY_ID,
+				)
+			);
 		}
 	}
 
