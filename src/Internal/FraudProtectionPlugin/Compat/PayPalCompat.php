@@ -34,8 +34,8 @@ defined( 'ABSPATH' ) || exit;
  * Setup-token requests are verified the same way. At checkout, PayPal Payments creates a setup
  * token only for a free trial, then exchanges it for a payment token, which it keeps in the
  * WooCommerce session for the checkout that completes the trial. The decision is kept with the
- * setup token, moved to the payment token when PayPal returns it, and reused by that checkout.
- * PayPal Payments has no hooks for either token, so both are read from its PayPal API responses.
+ * setup token, moved to the payment token when PayPal returns it, and reused by that checkout
+ * when its gateway completes the trial with that payment token. PayPal Payments has no hooks for either token, so both are read from its PayPal API responses.
  *
  * Stands aside once the main PayPal gateway declares `fraud_protection_checkout`, except
  * for setup-token requests, which also need `fraud_protection_add_payment_method`.
@@ -46,6 +46,11 @@ class PayPalCompat {
 	 * Main PayPal Payments gateway ID, asked for the native-support declaration.
 	 */
 	public const MAIN_GATEWAY_ID = 'ppcp-gateway';
+
+	/**
+	 * PayPal Payments card gateway ID, which completes a free trial with a staged card.
+	 */
+	private const CARD_GATEWAY_ID = 'ppcp-credit-card-gateway';
 
 	/**
 	 * Create-order verification source.
@@ -423,7 +428,7 @@ class PayPalCompat {
 	 */
 	public function read_reference( array $payment_data, array $request_data, string $source, string $kept_source = '' ): string {
 		return self::SETUP_TOKEN_CREATION_SOURCE === $kept_source
-			? $this->read_free_trial_payment_token( $source )
+			? $this->read_free_trial_payment_token( $payment_data, $request_data, $source )
 			: $this->read_paypal_order_id( $payment_data, $request_data, $source, $kept_source );
 	}
 
@@ -433,10 +438,12 @@ class PayPalCompat {
 	 * Stands aside once the main PayPal gateway declares both `fraud_protection_checkout` and
 	 * `fraud_protection_add_payment_method`, as setup-token verification does.
 	 *
-	 * @param string $source Verification source of the submission.
+	 * @param array  $payment_data Payment data of the submission.
+	 * @param array  $request_data Request data of the submission.
+	 * @param string $source       Verification source of the submission.
 	 * @return string The payment token ID, or an empty string.
 	 */
-	private function read_free_trial_payment_token( string $source ): string {
+	private function read_free_trial_payment_token( array $payment_data, array $request_data, string $source ): string {
 		if (
 			$this->is_native( self::SETUP_TOKEN_CREATION_SOURCE )
 			|| ! in_array( $source, self::FREE_TRIAL_COMPLETION_SOURCES, true )
@@ -445,7 +452,9 @@ class PayPalCompat {
 			return '';
 		}
 
-		return $this->free_trial_payment_token_in_session();
+		$gateway_id = $request_data['payment_method'] ?? null;
+
+		return is_string( $gateway_id ) ? $this->free_trial_payment_token_in_session( $gateway_id, $payment_data ) : '';
 	}
 
 	/**
@@ -775,22 +784,53 @@ class PayPalCompat {
 	}
 
 	/**
-	 * Get the payment token that PayPal Payments keeps for the checkout that completes a free trial.
+	 * Get the payment token that PayPal Payments completes a free trial with, for the checkout's gateway.
 	 *
 	 * A guest's PayPal account or card is kept as the payment token that PayPal returned, and a
 	 * logged-in customer's card as the WooCommerce token that holds it. A logged-in customer's
 	 * PayPal account is kept with neither, so that checkout is verified.
 	 *
+	 * Only the token that the checkout's gateway completes the free trial with counts, checked as
+	 * PayPal Payments checks it. The card gateway takes a guest's card first, then the logged-in
+	 * customer's own card. The main gateway takes a guest's PayPal account, unless the checkout
+	 * selects a saved payment method or pays by card. Other gateways complete a free trial
+	 * without either token.
+	 *
+	 * @param string $gateway_id   ID of the checkout's gateway.
+	 * @param array  $payment_data Payment data of the checkout.
 	 * @return string The payment token ID, or an empty string.
 	 */
-	private function free_trial_payment_token_in_session(): string {
+	private function free_trial_payment_token_in_session( string $gateway_id, array $payment_data ): string {
 		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
 			return '';
 		}
 
-		$guest_payment_token = WC()->session->get( 'ppcp_guest_payment_for_free_trial' );
-		if ( is_object( $guest_payment_token ) && isset( $guest_payment_token->id ) && is_string( $guest_payment_token->id ) ) {
-			return $guest_payment_token->id;
+		$guest_token_id    = '';
+		$guest_source_type = '';
+		$guest_token       = WC()->session->get( 'ppcp_guest_payment_for_free_trial' );
+		if ( is_object( $guest_token ) && isset( $guest_token->id ) && is_string( $guest_token->id ) ) {
+			$guest_token_id = $guest_token->id;
+			$guest_source   = $guest_token->payment_source ?? null;
+			if ( is_object( $guest_source ) ) {
+				$guest_source_type = isset( $guest_source->paypal ) ? 'paypal' : ( isset( $guest_source->card ) ? 'card' : '' );
+			}
+		}
+
+		if ( self::MAIN_GATEWAY_ID === $gateway_id ) {
+			$saved_token    = $payment_data[ 'wc-' . self::MAIN_GATEWAY_ID . '-payment-token' ] ?? '';
+			$funding_source = $payment_data['ppcp-funding-source'] ?? ( $payment_data['funding_source'] ?? '' );
+
+			return 'paypal' === $guest_source_type && in_array( $saved_token, array( '', 'new' ), true ) && 'card' !== $funding_source
+				? $guest_token_id
+				: '';
+		}
+
+		if ( self::CARD_GATEWAY_ID !== $gateway_id ) {
+			return '';
+		}
+
+		if ( 'card' === $guest_source_type ) {
+			return $guest_token_id;
 		}
 
 		$wc_token_id = WC()->session->get( 'ppcp_card_payment_token_for_free_trial' );
@@ -799,7 +839,11 @@ class PayPalCompat {
 		}
 
 		$wc_token = \WC_Payment_Tokens::get( (int) $wc_token_id );
-		$token    = $wc_token instanceof \WC_Payment_Token ? $wc_token->get_token() : null;
+		if ( ! $wc_token instanceof \WC_Payment_Token || $wc_token->get_user_id() !== get_current_user_id() ) {
+			return '';
+		}
+
+		$token = $wc_token->get_token();
 
 		return is_string( $token ) ? $token : '';
 	}

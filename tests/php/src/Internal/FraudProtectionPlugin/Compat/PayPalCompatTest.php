@@ -167,6 +167,7 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 			$wc_token->delete( true );
 		}
 		$this->wc_tokens = array();
+		wp_set_current_user( 0 );
 
 		$session = $this->get_original_woocommerce_session();
 		if ( $session ) {
@@ -1123,30 +1124,71 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	 * @param string $source          Source of the checkout.
 	 * @param string $exchange_action The PayPal Payments action that exchanges the setup token.
 	 * @param string $token_kind      How PayPal Payments keeps the payment token for the checkout.
+	 * @param string $gateway_id      The gateway that completes the free trial with that token.
+	 * @param array  $payment_data    Payment data of the checkout.
 	 */
-	public function test_setup_token_decision_is_reused_once_by_the_free_trial_checkout( string $source, string $exchange_action, string $token_kind ): void {
+	public function test_setup_token_decision_is_reused_once_by_the_free_trial_checkout( string $source, string $exchange_action, string $token_kind, string $gateway_id, array $payment_data = array() ): void {
 		$this->keep_setup_token_decision( 'PAY-1', $exchange_action );
-		if ( 'guest' === $token_kind ) {
-			$this->set_guest_free_trial_token( 'PAY-1' );
-		} else {
-			$this->set_card_free_trial_token( 'PAY-1' );
-		}
+		$this->set_free_trial_token( $token_kind, 'PAY-1' );
 
-		$supplied = $this->supply( $source, array() );
+		$supplied = $this->supply( $source, $payment_data, $gateway_id );
 
 		$this->assertInstanceOf( SuppliedDecision::class, $supplied );
 		$this->assertSame( FraudDecision::Allow, $supplied->decision );
 		$this->assertSame( 'response-session', $supplied->session_id_for_order );
-		$this->assertFalse( $this->supply( $source, array() ), 'The decision is used up' );
+		$this->assertFalse( $this->supply( $source, $payment_data, $gateway_id ), 'The decision is used up' );
 	}
 
-	/** @return array<string, array{string, string, string}> */
+	/** @return array<string, array{0: string, 1: string, 2: string, 3: string, 4?: array}> */
 	public function free_trial_completion_provider(): array {
 		return array(
-			'guest, Checkout block'            => array( 'blocks_checkout', 'wc_ajax_ppc-update-customer-id', 'guest' ),
-			'guest, classic checkout'          => array( 'shortcode_checkout', 'wc_ajax_ppc-update-customer-id', 'guest' ),
-			'logged-in card, Checkout block'   => array( 'blocks_checkout', 'wc_ajax_ppc-create-payment-token', 'card' ),
-			'logged-in card, classic checkout' => array( 'shortcode_checkout', 'wc_ajax_ppc-create-payment-token', 'card' ),
+			'guest PayPal account, Checkout block'   => array( 'blocks_checkout', 'wc_ajax_ppc-update-customer-id', 'guest', 'ppcp-gateway' ),
+			'guest PayPal account, classic checkout' => array( 'shortcode_checkout', 'wc_ajax_ppc-update-customer-id', 'guest', 'ppcp-gateway' ),
+			'guest PayPal account, new method'       => array(
+				'shortcode_checkout',
+				'wc_ajax_ppc-update-customer-id',
+				'guest',
+				'ppcp-gateway',
+				array(
+					'wc-ppcp-gateway-payment-token' => 'new',
+					'ppcp-funding-source'           => 'paypal',
+				),
+			),
+			'guest card, Checkout block'             => array( 'blocks_checkout', 'wc_ajax_ppc-update-customer-id', 'guest card', 'ppcp-credit-card-gateway' ),
+			'logged-in card, Checkout block'         => array( 'blocks_checkout', 'wc_ajax_ppc-create-payment-token', 'card', 'ppcp-credit-card-gateway' ),
+			'logged-in card, classic checkout'       => array( 'shortcode_checkout', 'wc_ajax_ppc-create-payment-token', 'card', 'ppcp-credit-card-gateway' ),
+		);
+	}
+
+	/**
+	 * @testdox A setup-token decision is not reused by a checkout whose gateway completes the free trial without the staged payment token.
+	 *
+	 * @dataProvider other_free_trial_completion_provider
+	 *
+	 * @param string $token_kind   How PayPal Payments keeps the payment token.
+	 * @param string $gateway_id   The gateway of the checkout.
+	 * @param array  $payment_data Payment data of the checkout.
+	 */
+	public function test_setup_token_decision_is_not_reused_by_another_completion( string $token_kind, string $gateway_id, array $payment_data = array() ): void {
+		$this->keep_setup_token_decision( 'PAY-1' );
+		$this->set_free_trial_token( $token_kind, 'PAY-1' );
+
+		$this->assertFalse( $this->supply( 'blocks_checkout', $payment_data, $gateway_id ) );
+	}
+
+	/** @return array<string, array{0: string, 1: string, 2?: array}> */
+	public function other_free_trial_completion_provider(): array {
+		return array(
+			'staged card, main gateway'                => array( 'card', 'ppcp-gateway' ),
+			'guest card, main gateway'                 => array( 'guest card', 'ppcp-gateway' ),
+			'guest PayPal account, card gateway'       => array( 'guest', 'ppcp-credit-card-gateway' ),
+			'guest PayPal account, saved method'       => array( 'guest', 'ppcp-gateway', array( 'wc-ppcp-gateway-payment-token' => '12' ) ),
+			'guest PayPal account, card funding'       => array( 'guest', 'ppcp-gateway', array( 'ppcp-funding-source' => 'card' ) ),
+			'guest PayPal account, card funding field' => array( 'guest', 'ppcp-gateway', array( 'funding_source' => 'card' ) ),
+			'guest PayPal account, another gateway'    => array( 'guest', 'ppcp-axo-gateway' ),
+			'guest card, another gateway'              => array( 'guest card', 'ppcp-axo-gateway' ),
+			'staged card, another gateway'             => array( 'card', 'ppcp-axo-gateway' ),
+			'another customer\'s staged card'          => array( 'another customer card', 'ppcp-credit-card-gateway' ),
 		);
 	}
 
@@ -1526,20 +1568,26 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	public function test_malformed_free_trial_token_is_not_reused( string $key, $value ): void {
 		$this->keep_setup_token_decision( 'PAY-1' );
 		WC()->session->set( $key, $value );
+		// Each token goes to the gateway that would complete the free trial with it.
+		$gateway_id = self::CARD_FREE_TRIAL_TOKEN_KEY === $key ? 'ppcp-credit-card-gateway' : 'ppcp-gateway';
 
-		$this->assertFalse( $this->supply( 'blocks_checkout', array() ) );
+		$this->assertFalse( $this->supply( 'blocks_checkout', array(), $gateway_id ) );
 	}
 
 	/** @return array<string, array{string, mixed}> */
 	public function malformed_free_trial_token_provider(): array {
+		$guest_token_without_id = self::guest_payment_token( 'PAY-1' );
+		unset( $guest_token_without_id->id );
+
 		return array(
-			'guest token without ID'         => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, (object) array( 'status' => 'CREATED' ) ),
-			'guest token with non-string ID' => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, (object) array( 'id' => 123 ) ),
-			'guest token as an array'        => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, array( 'id' => 'PAY-1' ) ),
-			'non-numeric card token'         => array( self::CARD_FREE_TRIAL_TOKEN_KEY, 'PAY-1' ),
-			'zero card token'                => array( self::CARD_FREE_TRIAL_TOKEN_KEY, 0 ),
-			'negative card token'            => array( self::CARD_FREE_TRIAL_TOKEN_KEY, -1 ),
-			'unknown card token'             => array( self::CARD_FREE_TRIAL_TOKEN_KEY, PHP_INT_MAX ),
+			'guest token without ID'             => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, $guest_token_without_id ),
+			'guest token with non-string ID'     => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, self::guest_payment_token( 123 ) ),
+			'guest token without payment source' => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, (object) array( 'id' => 'PAY-1' ) ),
+			'guest token as an array'            => array( self::GUEST_FREE_TRIAL_TOKEN_KEY, (array) self::guest_payment_token( 'PAY-1' ) ),
+			'non-numeric card token'             => array( self::CARD_FREE_TRIAL_TOKEN_KEY, 'PAY-1' ),
+			'zero card token'                    => array( self::CARD_FREE_TRIAL_TOKEN_KEY, 0 ),
+			'negative card token'                => array( self::CARD_FREE_TRIAL_TOKEN_KEY, -1 ),
+			'unknown card token'                 => array( self::CARD_FREE_TRIAL_TOKEN_KEY, PHP_INT_MAX ),
 		);
 	}
 
@@ -1649,22 +1697,61 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * Keep a free-trial payment token in the WooCommerce session, as PayPal Payments does.
+	 *
+	 * @param string $token_kind       `guest` for a guest's PayPal account, `guest card` for a guest's card, `card` for
+	 *                                 the logged-in customer's card, or `another customer card` for a card that
+	 *                                 another customer staged.
+	 * @param string $payment_token_id The payment token.
+	 */
+	private function set_free_trial_token( string $token_kind, string $payment_token_id ): void {
+		if ( 'guest' === $token_kind ) {
+			$this->set_guest_free_trial_token( $payment_token_id );
+		} elseif ( 'guest card' === $token_kind ) {
+			$this->set_guest_free_trial_token( $payment_token_id, 'card' );
+		} else {
+			$this->set_card_free_trial_token( $payment_token_id );
+			if ( 'another customer card' === $token_kind ) {
+				wp_set_current_user( self::factory()->user->create() );
+			}
+		}
+	}
+
+	/**
 	 * Keep a guest's free-trial payment token in the WooCommerce session, as PayPal Payments does.
 	 *
 	 * @param string $payment_token_id The payment token.
+	 * @param string $payment_source   The payment source PayPal returned it for: `paypal` or `card`.
 	 */
-	private function set_guest_free_trial_token( string $payment_token_id ): void {
-		WC()->session->set( self::GUEST_FREE_TRIAL_TOKEN_KEY, (object) array( 'id' => $payment_token_id ) );
+	private function set_guest_free_trial_token( string $payment_token_id, string $payment_source = 'paypal' ): void {
+		WC()->session->set( self::GUEST_FREE_TRIAL_TOKEN_KEY, self::guest_payment_token( $payment_token_id, $payment_source ) );
+	}
+
+	/**
+	 * Build a guest's payment token as PayPal returns it.
+	 *
+	 * @param mixed  $payment_token_id The payment token ID.
+	 * @param string $payment_source   The payment source: `paypal` or `card`.
+	 * @return object The payment token.
+	 */
+	private static function guest_payment_token( $payment_token_id, string $payment_source = 'paypal' ): object {
+		return (object) array(
+			'id'             => $payment_token_id,
+			'payment_source' => (object) array( $payment_source => (object) array() ),
+		);
 	}
 
 	/**
 	 * Keep a logged-in customer's free-trial card in the WooCommerce session, as PayPal Payments does.
 	 *
-	 * The WooCommerce token is deleted in tearDown().
+	 * The customer is the current user. The WooCommerce token is deleted in tearDown().
 	 *
 	 * @param string $payment_token_id The payment token the WooCommerce token holds.
 	 */
 	private function set_card_free_trial_token( string $payment_token_id ): void {
+		$customer_id = self::factory()->user->create();
+		wp_set_current_user( $customer_id );
+
 		$wc_token = new \WC_Payment_Token_CC();
 		$wc_token->set_token( $payment_token_id );
 		$wc_token->set_gateway_id( 'ppcp-credit-card-gateway' );
@@ -1672,7 +1759,7 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$wc_token->set_last4( '1111' );
 		$wc_token->set_expiry_month( '12' );
 		$wc_token->set_expiry_year( '2099' );
-		$wc_token->set_user_id( 1 );
+		$wc_token->set_user_id( $customer_id );
 		$wc_token->save();
 		$this->wc_tokens[] = $wc_token;
 		WC()->session->set( self::CARD_FREE_TRIAL_TOKEN_KEY, $wc_token->get_id() );
