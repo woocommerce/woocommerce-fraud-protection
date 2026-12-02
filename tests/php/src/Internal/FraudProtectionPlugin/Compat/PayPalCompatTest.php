@@ -1365,6 +1365,7 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	 */
 	public function test_mixed_http_response_inputs_pass_through(): void {
 		$this->assertSame( 'invalid', $this->sut->keep_setup_token_decision( 'invalid', array(), 'https://api-m.paypal.com/v3/vault/setup-tokens' ) );
+		$this->assertSame( array( 'response' ), $this->sut->keep_setup_token_decision( array( 'response' ) ), 'A call without the request arguments and URL passes the response through' );
 	}
 
 	/**

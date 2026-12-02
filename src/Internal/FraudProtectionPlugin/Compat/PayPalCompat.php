@@ -635,7 +635,7 @@ class PayPalCompat {
 	 * @param mixed $url      Request URL.
 	 * @return mixed The unchanged HTTP response.
 	 */
-	public function keep_setup_token_decision( $response, $args, $url ) {
+	public function keep_setup_token_decision( $response, $args = null, $url = null ) {
 		if ( ! is_array( $response ) || ! is_array( $args ) || ! is_string( $url ) || 'POST' !== ( $args['method'] ?? null ) ) {
 			return $response;
 		}
