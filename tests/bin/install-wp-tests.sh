@@ -43,7 +43,13 @@ wp() {
 	cd "$WP_CORE_DIR"
 
 	if [ ! -f "$WP_CLI_PHAR" ]; then
-		download "https://github.com/wp-cli/wp-cli/releases/download/v$WP_CLI_VERSION/wp-cli-$WP_CLI_VERSION.phar" "$WP_CLI_PHAR"
+		# Keep the phar only when the download succeeds, so a failed download is retried on the next run.
+		if ! curl -fsSL -o "$WP_CLI_PHAR.part" "https://github.com/wp-cli/wp-cli/releases/download/v$WP_CLI_VERSION/wp-cli-$WP_CLI_VERSION.phar"; then
+			rm -f "$WP_CLI_PHAR.part"
+			echo "Could not download WP-CLI $WP_CLI_VERSION." >&2
+			exit 1
+		fi
+		mv "$WP_CLI_PHAR.part" "$WP_CLI_PHAR"
 	fi
 	php "$WP_CLI_PHAR" "$@"
 
