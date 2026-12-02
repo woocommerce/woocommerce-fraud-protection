@@ -1169,27 +1169,103 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
-	 * @testdox A setup-token decision is not reused once the cart is no longer a free trial.
+	 * @testdox A setup-token decision is not reused once the cart is no longer a free trial that PayPal Payments completes with the payment token.
+	 *
+	 * @dataProvider not_free_trial_cart_provider
+	 *
+	 * @param string $total         The cart total.
+	 * @param bool   $is_empty      Whether the cart is empty.
+	 * @param bool   $needs_payment Whether the cart needs payment.
+	 * @param mixed  $plan          The PayPal subscription plan of the cart's product.
 	 */
-	public function test_setup_token_decision_is_not_reused_for_a_paid_cart(): void {
+	public function test_setup_token_decision_is_not_reused_outside_a_free_trial( string $total, bool $is_empty, bool $needs_payment, $plan ): void {
 		$this->keep_setup_token_decision( 'PAY-1' );
 		$this->set_guest_free_trial_token( 'PAY-1' );
-		$this->set_eligible_setup_cart( '10' );
+		$this->set_setup_cart( $total, $is_empty, $needs_payment, $plan );
 
 		$this->assertFalse( $this->supply( 'blocks_checkout', array() ) );
 	}
 
 	/**
-	 * @testdox A setup-token request keeps no decision without a usable session ID, outside a free trial, or on a Block, which responds with the generic message.
+	 * @testdox A setup-token request keeps no decision when the cart is not a free trial that PayPal Payments completes with the payment token.
+	 *
+	 * @dataProvider not_free_trial_cart_provider
+	 *
+	 * @param string $total         The cart total.
+	 * @param bool   $is_empty      Whether the cart is empty.
+	 * @param bool   $needs_payment Whether the cart needs payment.
+	 * @param mixed  $plan          The PayPal subscription plan of the cart's product.
+	 */
+	public function test_setup_token_request_keeps_nothing_outside_a_free_trial( string $total, bool $is_empty, bool $needs_payment, $plan ): void {
+		$this->set_setup_cart( $total, $is_empty, $needs_payment, $plan );
+		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
+		$this->session_verifier->method( 'verify_session' )->willReturn( FraudDecision::Allow );
+		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
+
+		$this->run_setup_token_request();
+		$this->run_paypal_response( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', self::vault_token_response( 'SETUP-1' ) );
+
+		$this->assertNull( WC()->session->get( self::REUSABLE_DECISIONS_KEY ) );
+	}
+
+	/** @return array<string, array{string, bool, bool, mixed}> */
+	public function not_free_trial_cart_provider(): array {
+		return array(
+			'positive total'             => array( '10', false, true, '' ),
+			'non-numeric total'          => array( 'free', false, true, '' ),
+			'empty cart'                 => array( '0', true, true, '' ),
+			'payment not needed'         => array( '0', false, false, '' ),
+			'scalar PayPal-managed plan' => array( '0', false, true, 'plan-id' ),
+			'array PayPal-managed plan'  => array( '0', false, true, array( 'plan-id' ) ),
+		);
+	}
+
+	/**
+	 * @testdox A setup-token decision is kept for a free trial whose cart needs payment only once its totals are calculated.
+	 */
+	public function test_setup_token_cart_totals_are_calculated_before_checking_payment(): void {
+		$totals_calculated = false;
+		$cart              = $this->getMockBuilder( \WC_Cart::class )
+			->disableOriginalConstructor()
+			->onlyMethods( array( 'is_empty', 'get_total', 'needs_payment', 'get_cart', 'get_cart_hash', 'calculate_totals' ) )
+			->getMock();
+		$cart->method( 'is_empty' )->willReturn( false );
+		$cart->method( 'get_total' )->willReturn( '0' );
+		$cart->method( 'needs_payment' )->willReturnCallback(
+			static function () use ( &$totals_calculated ): bool {
+				return $totals_calculated;
+			}
+		);
+		$cart->method( 'get_cart' )->willReturn( array() );
+		$cart->method( 'get_cart_hash' )->willReturn( 'cart-hash' );
+		$cart->expects( $this->once() )->method( 'calculate_totals' )->willReturnCallback(
+			static function () use ( &$totals_calculated ): void {
+				$totals_calculated = true;
+			}
+		);
+		WC()->cart = $cart;
+		$this->configure_paypal_request_data( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ) );
+		$this->session_verifier->method( 'verify_session' )->willReturn( FraudDecision::Allow );
+		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
+
+		$this->run_setup_token_request();
+		$this->run_paypal_response( 'wc_ajax_ppc-create-setup-token', '/v3/vault/setup-tokens', self::vault_token_response( 'SETUP-1' ) );
+		$this->exchange_setup_token( 'SETUP-1', 'PAY-1' );
+		$this->set_guest_free_trial_token( 'PAY-1' );
+
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'blocks_checkout', array() ) );
+	}
+
+	/**
+	 * @testdox A setup-token request keeps no decision without a usable session ID, or on a Block, which responds with the generic message.
 	 *
 	 * @dataProvider unkept_setup_token_provider
 	 *
 	 * @param array         $data     PayPal's request data.
-	 * @param string        $total    The cart total.
 	 * @param FraudDecision $decision The verification's decision.
 	 */
-	public function test_setup_token_request_keeps_nothing( array $data, string $total, FraudDecision $decision ): void {
-		$this->set_eligible_setup_cart( $total );
+	public function test_setup_token_request_keeps_nothing( array $data, FraudDecision $decision ): void {
+		$this->set_eligible_setup_cart();
 		$this->configure_paypal_request_data( $data );
 		$this->session_verifier->method( 'verify_session' )->willReturn( $decision );
 		$this->session_verifier->method( 'last_verified_session_id' )->willReturn( 'response-session' );
@@ -1210,16 +1286,13 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( FraudDecision::Block === $decision ? 403 : null, PayPalJsonResponseCapture::$status_code );
 	}
 
-	/** @return array<string, array{array, string, FraudDecision}> */
+	/** @return array<string, array{array, FraudDecision}> */
 	public function unkept_setup_token_provider(): array {
-		$session = array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' );
-
 		return array(
-			'no session ID'        => array( array(), '0', FraudDecision::Allow ),
-			'empty session ID'     => array( array( SessionVerifier::SESSION_ID_FIELD => '' ), '0', FraudDecision::Allow ),
-			'malformed session ID' => array( array( SessionVerifier::SESSION_ID_FIELD => array( 'invalid' ) ), '0', FraudDecision::Allow ),
-			'not a free trial'     => array( $session, '10', FraudDecision::Allow ),
-			'Block'                => array( $session, '0', FraudDecision::Block ),
+			'no session ID'        => array( array(), FraudDecision::Allow ),
+			'empty session ID'     => array( array( SessionVerifier::SESSION_ID_FIELD => '' ), FraudDecision::Allow ),
+			'malformed session ID' => array( array( SessionVerifier::SESSION_ID_FIELD => array( 'invalid' ) ), FraudDecision::Allow ),
+			'Block'                => array( array( SessionVerifier::SESSION_ID_FIELD => 'browser-session' ), FraudDecision::Block ),
 		);
 	}
 
@@ -1552,20 +1625,40 @@ class PayPalCompatTest extends FraudProtectionUnitTestCase {
 		);
 	}
 
+	/** Configure a Subscriptions free-trial cart that needs payment and costs nothing now. */
+	private function set_eligible_setup_cart(): void {
+		$this->set_setup_cart();
+	}
+
 	/**
-	 * Configure a Subscriptions cart that needs payment, a free trial at its default zero total.
+	 * Configure a Subscriptions cart with one product line, a free trial with the default values.
 	 *
-	 * @param string $total The cart total.
+	 * The cart items are the same whatever the values, so a decision kept with one of these carts
+	 * is not refused for changed cart items when the cart changes to another one.
+	 *
+	 * @param string $total         The cart total.
+	 * @param bool   $is_empty      Whether the cart is empty.
+	 * @param bool   $needs_payment Whether the cart needs payment.
+	 * @param mixed  $plan          The PayPal subscription plan of the cart's product.
 	 */
-	private function set_eligible_setup_cart( string $total = '0' ): void {
+	private function set_setup_cart( string $total = '0', bool $is_empty = false, bool $needs_payment = true, $plan = '' ): void {
+		$product = $this->createMock( \WC_Product::class );
+		$product->method( 'get_meta' )->with( 'ppcp_subscription_plan' )->willReturn( $plan );
+		$items = array(
+			'subscription-item' => array(
+				'data'     => $product,
+				'quantity' => 1,
+			),
+		);
+
 		$cart = $this->getMockBuilder( \WC_Cart::class )
 			->disableOriginalConstructor()
-			->onlyMethods( array( 'is_empty', 'get_total', 'needs_payment', 'get_cart', 'get_cart_hash' ) )
+			->onlyMethods( array( 'is_empty', 'get_total', 'needs_payment', 'get_cart', 'get_cart_hash', 'calculate_totals' ) )
 			->getMock();
-		$cart->method( 'is_empty' )->willReturn( false );
+		$cart->method( 'is_empty' )->willReturn( $is_empty );
 		$cart->method( 'get_total' )->willReturn( $total );
-		$cart->method( 'needs_payment' )->willReturn( true );
-		$cart->method( 'get_cart' )->willReturn( array() );
+		$cart->method( 'needs_payment' )->willReturn( $needs_payment );
+		$cart->method( 'get_cart' )->willReturn( $items );
 		$cart->method( 'get_cart_hash' )->willReturn( 'cart-hash' );
 		WC()->cart = $cart;
 	}
