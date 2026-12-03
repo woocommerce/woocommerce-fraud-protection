@@ -483,58 +483,9 @@ describe( 'paypal-express fetch interceptor', () => {
 			expect( response.ok ).toBe( true );
 		} );
 
-		describe( 'hand-over condition', () => {
-			async function getHandOverCondition() {
-				setupAndLoad();
-				window.wcFraudProtection.handOverSessionId = jest.fn();
-				await fetchPayPalEndpoint( 'ppc-create-setup-token' );
-				return window.wcFraudProtection.handOverSessionId.mock
-					.calls[ 0 ][ 1 ];
-			}
-
-			it( 'holds only while a classic PayPal gateway is selected', async () => {
-				renderClassicCheckout( 'ppcp-gateway' );
-				const condition = await getHandOverCondition();
-				expect( condition() ).toBe( true );
-
-				selectGateway( 'ppcp-credit-card-gateway' );
-				expect( condition() ).toBe( true );
-
-				selectGateway( 'cod' );
-				expect( condition() ).toBe( false );
-			} );
-
-			it( 'holds only while the Checkout block keeps a PayPal gateway', async () => {
-				const setGateway = setupBlocksStore( 'ppcp-gateway' );
-				const condition = await getHandOverCondition();
-				expect( condition() ).toBe( true );
-
-				setGateway( 'stripe' );
-				expect( condition() ).toBe( false );
-			} );
-
-			it( 'holds when the selected gateway cannot be read', async () => {
-				delete window.jQuery;
-				const condition = await getHandOverCondition();
-				expect( condition() ).toBe( true );
-
-				window.wp = {
-					data: {
-						select: () => {
-							throw new Error( 'No store' );
-						},
-					},
-				};
-				expect( condition() ).toBe( true );
-			} );
-		} );
-
-		it.each( [
-			[ 'cod', 'new-id' ],
-			[ 'ppcp-gateway', 'vault-id' ],
-		] )(
-			'gives a classic checkout with %s the session ID %s',
-			async ( gateway, expectedSessionId ) => {
+		it.each( [ 'cod', 'ppcp-gateway' ] )(
+			'gives a classic checkout with %s a new session ID after a PayPal request',
+			async ( gateway ) => {
 				const flushMock = jest.fn().mockResolvedValue( {
 					sessionId: 'new-id',
 					outcome: 'ok',
@@ -581,7 +532,7 @@ describe( 'paypal-express fetch interceptor', () => {
 				).toBe( 'vault-id' );
 				expect(
 					$( 'input[name="wc_fraud_protection_session_id"]' ).val()
-				).toBe( expectedSessionId );
+				).toBe( 'new-id' );
 				delete window.Blackbox;
 			}
 		);
@@ -811,135 +762,57 @@ describe( 'paypal-express fetch interceptor', () => {
 		} );
 	} );
 
-	describe( 'session ID for the checkout that completes the request', () => {
-		function setupWithHandOver() {
-			setupAndLoad();
-			window.wcFraudProtection.handOverSessionId = jest.fn();
-			return window.wcFraudProtection.handOverSessionId;
-		}
-
+	describe( 'session ID of the checkout after a PayPal request', () => {
 		it.each( [ 'ppc-create-setup-token', 'ppc-vault-create-order' ] )(
-			'is handed over after a successful %s request',
+			'is a new one after a %s request with the real session API',
 			async ( endpoint ) => {
-				const handOverSessionId = setupWithHandOver();
+				const flushMock = jest
+					.fn()
+					.mockResolvedValueOnce( {
+						sessionId: 'request-id',
+						outcome: 'ok',
+					} )
+					.mockResolvedValueOnce( {
+						sessionId: 'request-id',
+						outcome: 'ok',
+					} )
+					.mockResolvedValueOnce( {
+						sessionId: 'new-id',
+						outcome: 'ok',
+					} );
+				window.Blackbox = {
+					configure: jest.fn(),
+					init: jest.fn(),
+					flush: flushMock,
+					reset: jest.fn( () => Promise.resolve() ),
+				};
+				window.wcFraudProtection = {
+					config: {
+						apiKey: 'test-key',
+						timeout: 3000,
+						sessionIdField: 'wc_fraud_protection_session_id',
+					},
+				};
+				jest.isolateModules( () => {
+					require( '../../assets/js/blackbox-init' );
+					require( '../../assets/js/paypal-express' );
+				} );
 
 				await fetchPayPalEndpoint( endpoint );
+				const checkout =
+					await window.wcFraudProtection.acquireSessionIdResult();
 
-				expect( handOverSessionId ).toHaveBeenCalledTimes( 1 );
-				expect( handOverSessionId ).toHaveBeenCalledWith(
-					'test-session-abc',
-					expect.any( Function )
-				);
+				expect(
+					JSON.parse( fetchCalls[ 0 ].init.body )
+						.wc_fraud_protection_session_id
+				).toBe( 'request-id' );
+				expect( checkout ).toEqual( {
+					sessionId: 'new-id',
+					error: '',
+				} );
+				delete window.Blackbox;
 			}
 		);
-
-		it( 'is not handed over after a create-order request', async () => {
-			const handOverSessionId = setupWithHandOver();
-
-			await fetchPayPalEndpoint( 'ppc-create-order' );
-
-			expect( handOverSessionId ).not.toHaveBeenCalled();
-		} );
-
-		it.each( [
-			[ 'a failed', paypalResponse( true, { success: false } ) ],
-			[ 'a body without success', paypalResponse( true, {} ) ],
-			[
-				'a non-boolean success',
-				paypalResponse( true, { success: 'true' } ),
-			],
-			[ 'a null body', paypalResponse( true, null ) ],
-			[
-				'an unreadable',
-				{
-					ok: true,
-					clone: () => ( {
-						json: () => Promise.reject( new Error( 'Unreadable' ) ),
-					} ),
-				},
-			],
-		] )( 'is not handed over after %s response', async ( _, response ) => {
-			originalFetch.mockResolvedValueOnce( response );
-			const handOverSessionId = setupWithHandOver();
-
-			await fetchPayPalEndpoint( 'ppc-vault-create-order' );
-
-			expect( handOverSessionId ).not.toHaveBeenCalled();
-		} );
-
-		it( 'is not handed over when the request sent no session ID', async () => {
-			mockAcquireSessionId.mockResolvedValueOnce( '' );
-			const handOverSessionId = setupWithHandOver();
-
-			await fetchPayPalEndpoint( 'ppc-vault-create-order' );
-
-			expect( handOverSessionId ).not.toHaveBeenCalled();
-		} );
-
-		it( 'does not fail the request when the hand-over throws', async () => {
-			const handOverSessionId = setupWithHandOver();
-			handOverSessionId.mockImplementation( () => {
-				throw new Error( 'Hand-over failed' );
-			} );
-
-			const response = await fetchPayPalEndpoint(
-				'ppc-vault-create-order'
-			);
-
-			expect( response.ok ).toBe( true );
-		} );
-
-		it( 'is sent once by the checkout with the real session API', async () => {
-			const flushMock = jest
-				.fn()
-				.mockResolvedValueOnce( {
-					sessionId: 'vault-id',
-					outcome: 'ok',
-				} )
-				.mockResolvedValueOnce( {
-					sessionId: 'vault-id',
-					outcome: 'ok',
-				} )
-				.mockResolvedValueOnce( {
-					sessionId: 'vault-id',
-					outcome: 'ok',
-				} )
-				.mockResolvedValueOnce( {
-					sessionId: 'new-id',
-					outcome: 'ok',
-				} );
-			window.Blackbox = {
-				configure: jest.fn(),
-				init: jest.fn(),
-				flush: flushMock,
-				reset: jest.fn( () => Promise.resolve() ),
-			};
-			window.wcFraudProtection = {
-				config: {
-					apiKey: 'test-key',
-					timeout: 3000,
-					sessionIdField: 'wc_fraud_protection_session_id',
-				},
-			};
-			jest.isolateModules( () => {
-				require( '../../assets/js/blackbox-init' );
-				require( '../../assets/js/paypal-express' );
-			} );
-
-			await fetchPayPalEndpoint( 'ppc-vault-create-order' );
-			const checkout =
-				await window.wcFraudProtection.acquireSessionIdResult();
-			const retry =
-				await window.wcFraudProtection.acquireSessionIdResult();
-
-			expect(
-				JSON.parse( fetchCalls[ 0 ].init.body )
-					.wc_fraud_protection_session_id
-			).toBe( 'vault-id' );
-			expect( checkout ).toEqual( { sessionId: 'vault-id', error: '' } );
-			expect( retry ).toEqual( { sessionId: 'new-id', error: '' } );
-			delete window.Blackbox;
-		} );
 	} );
 
 	describe( 'request while the Checkout block processes an order', () => {
@@ -999,19 +872,15 @@ describe( 'paypal-express fetch interceptor', () => {
 			}
 		);
 
-		it( 'does not reset or hand over the checkout session ID', async () => {
+		it( 'does not reset the checkout session ID', async () => {
 			setupCheckoutStore( { isProcessing: false } );
 			setupAndLoad();
-			window.wcFraudProtection.handOverSessionId = jest.fn();
 			await fetchPayPalEndpoint( 'ppc-create-order' );
 
 			setupCheckoutStore();
 			await fetchPayPalEndpoint( 'ppc-create-setup-token' );
 
 			expect( window.wcFraudProtection.reset ).not.toHaveBeenCalled();
-			expect(
-				window.wcFraudProtection.handOverSessionId
-			).not.toHaveBeenCalled();
 			expect( sentSessionId( 1 ) ).toBe( 'checkout-id' );
 		} );
 

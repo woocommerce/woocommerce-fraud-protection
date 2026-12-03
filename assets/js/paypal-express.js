@@ -8,12 +8,8 @@
  * continues it. When the shopper goes on with another gateway instead, for
  * example after closing PayPal, a new session is started for that payment.
  *
- * The checkout that completes a setup-token or vault-order request reuses
- * that request's decision only with the same session ID, so after a
- * successful one, the ID is handed over to the next acquisition, if PayPal is
- * still the selected gateway then. A request
- * sent while the Checkout block processes an order, for example by PayPal's
- * card fields, already has the checkout's ID, so it sends that one.
+ * A request sent while the Checkout block processes an order, for example by
+ * PayPal's card fields, already has the checkout's ID, so it sends that one.
  */
 ( function () {
 	if ( ! window.wcFraudProtection ) {
@@ -35,10 +31,6 @@
 			! Array.isArray( paypalConfig.endpoints ) ||
 			paypalConfig.endpoints.includes( endpoint )
 	);
-	const handOverEndpoints = [
-		'ppc-create-setup-token',
-		'ppc-vault-create-order',
-	].filter( ( endpoint ) => protectedPayPalEndpoints.includes( endpoint ) );
 	const PAYPAL_GATEWAY_PREFIX = 'ppcp-';
 	const PAYMENT_STORE_KEY = 'wc/store/payment';
 	const CHECKOUT_STORE_KEY = 'wc/store/checkout';
@@ -120,57 +112,6 @@
 		return store && store.getActivePaymentMethod
 			? store.getActivePaymentMethod()
 			: '';
-	}
-
-	/**
-	 * Whether the shopper still pays with PayPal.
-	 *
-	 * When the selected gateway can't be read, the PayPal payment is assumed
-	 * to continue.
-	 *
-	 * @return {boolean} False only when another gateway is selected.
-	 */
-	function isPayPalGatewaySelected() {
-		let gateway;
-		try {
-			gateway = getClassicGateway();
-			if ( typeof gateway !== 'string' || ! gateway ) {
-				gateway = getBlocksGateway();
-			}
-		} catch {
-			gateway = '';
-		}
-
-		return (
-			typeof gateway !== 'string' ||
-			! gateway ||
-			gateway.startsWith( PAYPAL_GATEWAY_PREFIX )
-		);
-	}
-
-	/**
-	 * Hand the session ID of a successful request to the checkout that completes it.
-	 *
-	 * The checkout only gets it while PayPal is still the selected gateway.
-	 * This is checked when the checkout acquires its session ID, because the
-	 * classic checkout does that before the place-order reset below runs.
-	 *
-	 * @param {Object} fp        The wcFraudProtection API.
-	 * @param {*}      resource  The request resource.
-	 * @param {string} sessionId The session ID that the request sent.
-	 */
-	function handOverSessionId( fp, resource, sessionId ) {
-		try {
-			if (
-				sessionId &&
-				typeof fp.handOverSessionId === 'function' &&
-				handOverEndpoints.includes( getEndpoint( resource ) )
-			) {
-				fp.handOverSessionId( sessionId, isPayPalGatewaySelected );
-			}
-		} catch {
-			// Fail open: the checkout verifies with a new session ID.
-		}
 	}
 
 	/**
@@ -260,24 +201,23 @@
 	}
 
 	/**
-	 * Classify a PayPal response as a confirmed success, a failure, or unknown.
+	 * Whether a PayPal response reports a failure.
+	 *
+	 * A response that can't be read is not treated as a failure.
 	 *
 	 * @param {*} response The response.
-	 * @return {Promise<string>} `success`, `failure`, or `unknown`.
+	 * @return {Promise<boolean>} True for a failed request or a `success: false` body.
 	 */
-	async function classifyResponse( response ) {
+	async function isFailedResponse( response ) {
 		if ( ! response || false === response.ok ) {
-			return 'failure';
+			return true;
 		}
 
 		try {
 			const data = await response.clone().json();
-			if ( data && false === data.success ) {
-				return 'failure';
-			}
-			return data && true === data.success ? 'success' : 'unknown';
+			return !! data && false === data.success;
 		} catch {
-			return 'unknown';
+			return false;
 		}
 	}
 
@@ -296,7 +236,6 @@
 			resetBeforeNextPayPalRequest = false;
 		}
 
-		let sentSessionId = '';
 		try {
 			let result;
 			if ( checkoutSessionId ) {
@@ -316,8 +255,6 @@
 				body[ fp.config.sessionIdErrorField ] = result.error;
 			}
 			init.body = JSON.stringify( body );
-			sentSessionId =
-				typeof result.sessionId === 'string' ? result.sessionId : '';
 		} catch {
 			// Fail open with the original request data.
 		}
@@ -330,17 +267,10 @@
 			throw e;
 		}
 
-		const result = await classifyResponse( response );
-		if ( 'failure' === result ) {
+		if ( await isFailedResponse( response ) ) {
 			resetSession( fp );
 		} else {
 			resetBeforeNextPayPalRequest = true;
-			// Only a confirmed success has a decision for the checkout to reuse.
-			// A checkout that is already processing sends the ID it has, so a
-			// hand-over would only wait for a later attempt.
-			if ( 'success' === result && ! checkoutSessionId ) {
-				handOverSessionId( fp, resource, sentSessionId );
-			}
 			watchGateway();
 		}
 
