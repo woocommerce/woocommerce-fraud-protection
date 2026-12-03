@@ -527,6 +527,47 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox An earlier supplied decision is returned unchanged and uses up the matching decision of a source registered for it.
+	 *
+	 * @dataProvider decision_provider
+	 *
+	 * @param FraudDecision $earlier_decision The decision an earlier callback supplied.
+	 */
+	public function test_earlier_supplied_decision_uses_up_the_decision_of_a_registered_source( FraudDecision $earlier_decision ): void {
+		$this->sut->register_compatibility_source_used_up_by_earlier_decisions( self::SOURCE );
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'order-123' );
+		$earlier = new SuppliedDecision( $earlier_decision );
+
+		$this->assertSame( $earlier, $this->sut->supply_reused_decision( $earlier, 'shortcode_checkout', $this->request_data( 'order-123' ) ) );
+		$this->assertFalse( $this->supply( 'order-123' ), 'The decision is used up' );
+	}
+
+	/**
+	 * @testdox An earlier supplied decision leaves the decision of a registered source in place for a submission without its reference, or of another source.
+	 *
+	 * @dataProvider unmatched_registered_source_provider
+	 *
+	 * @param string $registered_source The registered source.
+	 * @param string $reference         The reference the submission carries.
+	 */
+	public function test_earlier_supplied_decision_leaves_unmatched_decisions( string $registered_source, string $reference ): void {
+		$this->sut->register_compatibility_source_used_up_by_earlier_decisions( $registered_source );
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'order-123' );
+		$earlier = new SuppliedDecision( FraudDecision::Block );
+
+		$this->assertSame( $earlier, $this->sut->supply_reused_decision( $earlier, 'shortcode_checkout', $this->request_data( $reference ) ) );
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'order-123' ) );
+	}
+
+	/** @return array<string, array{string, string}> */
+	public function unmatched_registered_source_provider(): array {
+		return array(
+			'another reference' => array( self::SOURCE, 'order-456' ),
+			'another source'    => array( 'other_source', 'order-123' ),
+		);
+	}
+
+	/**
 	 * @testdox A throwing reference reader leads to a normal verification and a forwarded warning.
 	 */
 	public function test_throwing_reader_verifies_normally(): void {
@@ -662,6 +703,96 @@ class GatewayRequestVerifierTest extends FraudProtectionUnitTestCase {
 			'another reference' => array( 'order-123', 'order-456', self::GATEWAY_ID ),
 			'empty reference'   => array( 'order-123', '', self::GATEWAY_ID ),
 			'another gateway'   => array( 'order-123', 'order-123', 'other_gateway' ),
+		);
+	}
+
+	/*
+	|--------------------------------------------------------------------------
+	| move_kept_decision() Tests
+	|--------------------------------------------------------------------------
+	*/
+
+	/**
+	 * @testdox move_kept_decision() keeps the decision with the new reference only, with its source and cart items.
+	 */
+	public function test_move_kept_decision_keeps_the_decision_with_the_new_reference(): void {
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'setup-123' );
+
+		$this->assertTrue( $this->sut->move_kept_decision( self::GATEWAY_ID, 'setup-123', 'payment-456' ) );
+
+		$this->assertFalse( $this->supply( 'setup-123' ), 'The old reference no longer matches' );
+		$this->assertFalse( $this->supply( 'payment-456', self::SOURCE ), 'The source of the verified request is kept' );
+		$supplied = $this->supply( 'payment-456' );
+		$this->assertInstanceOf( SuppliedDecision::class, $supplied );
+		$this->assertSame( 'resolved-session', $supplied->session_id_for_order );
+		$this->assertLogged( 'info', 'Moved a kept request decision to the reference that replaces it', array( 'payment_type' => self::GATEWAY_ID ) );
+	}
+
+	/**
+	 * @testdox move_kept_decision() keeps the cart items that the request was verified with.
+	 */
+	public function test_move_kept_decision_keeps_the_verified_cart_items(): void {
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'setup-123' );
+		WC()->cart->add_to_cart( \WC_Helper_Product::create_simple_product()->get_id() );
+
+		$this->assertTrue( $this->sut->move_kept_decision( self::GATEWAY_ID, 'setup-123', 'payment-456' ) );
+
+		$this->assertFalse( $this->supply( 'payment-456' ) );
+	}
+
+	/**
+	 * @testdox move_kept_decision() moves nothing without a kept decision for the reference and gateway, or without a new reference.
+	 *
+	 * @dataProvider unmatched_move_provider
+	 *
+	 * @param string $reference     The reference passed as the kept one.
+	 * @param string $new_reference The reference passed as the new one.
+	 * @param string $gateway_id    The gateway passed.
+	 */
+	public function test_move_kept_decision_needs_a_matching_kept_decision( string $reference, string $new_reference, string $gateway_id ): void {
+		$this->verify( FraudDecision::Allow )->reuse_decision_for( 'setup-123' );
+
+		$this->assertFalse( $this->sut->move_kept_decision( $gateway_id, $reference, $new_reference ) );
+		$this->assertInstanceOf( SuppliedDecision::class, $this->supply( 'setup-123' ), 'The decision stays with its reference' );
+	}
+
+	/**
+	 * References and gateways that don't match the kept decision.
+	 *
+	 * @return array<string, array{string, string, string}>
+	 */
+	public function unmatched_move_provider(): array {
+		return array(
+			'another reference'   => array( 'setup-999', 'payment-456', self::GATEWAY_ID ),
+			'empty reference'     => array( '', 'payment-456', self::GATEWAY_ID ),
+			'empty new reference' => array( 'setup-123', '', self::GATEWAY_ID ),
+			'another gateway'     => array( 'setup-123', 'payment-456', 'other_gateway' ),
+		);
+	}
+
+	/**
+	 * @testdox move_kept_decision() fails open with a forwarded warning when the session can't be read.
+	 */
+	public function test_move_kept_decision_fails_open(): void {
+		$original_session = WC()->session;
+		$session          = $this->createMock( \WC_Session_Handler::class );
+		$session->method( 'get' )->willThrowException( new \RuntimeException( 'Session unavailable' ) );
+		WC()->session = $session;
+
+		try {
+			$this->assertFalse( $this->sut->move_kept_decision( self::GATEWAY_ID, 'setup-123', 'payment-456' ) );
+		} finally {
+			WC()->session = $original_session;
+		}
+		$this->assertLogged(
+			'warning',
+			'Moving a kept request decision failed',
+			array(
+				'payment_type'      => self::GATEWAY_ID,
+				'exception_class'   => 'RuntimeException',
+				'exception_message' => 'Session unavailable',
+			),
+			true
 		);
 	}
 

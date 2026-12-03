@@ -9,7 +9,7 @@ use Automattic\WooCommerce\FraudProtection\GatewayRequestVerifier;
 use Automattic\WooCommerce\FraudProtection\Tests\FraudProtectionUnitTestCase;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\ExpressCheckoutScriptCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\KustomCompat;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalDecisionReuse;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalScriptCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\WcposCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\FraudProtectionController;
@@ -175,10 +175,10 @@ class FraudProtectionControllerTest extends FraudProtectionUnitTestCase {
 		$this->assertSame(
 			10,
 			has_filter(
-				'woocommerce_fraud_protection_skip_session_verify',
-				array( $container->get( PayPalDecisionReuse::class ), 'supply_decision_for_paypal_express' )
+				'http_response',
+				array( $container->get( PayPalCompat::class ), 'keep_setup_token_decision' )
 			),
-			'PayPal decision reuse filter should be registered via the controller'
+			'PayPal setup-token response filter should be registered via the controller'
 		);
 		$this->assertSame(
 			10,

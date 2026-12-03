@@ -83,6 +83,13 @@ class GatewayRequestVerifier {
 	private array $compatibility_reference_readers = array();
 
 	/**
+	 * Verification sources registered through {@see register_compatibility_source_used_up_by_earlier_decisions()}.
+	 *
+	 * @var string[]
+	 */
+	private array $sources_used_up_by_earlier_decisions = array();
+
+	/**
 	 * Native gateway support checker.
 	 *
 	 * @var GatewayNativeSupport
@@ -334,6 +341,24 @@ class GatewayRequestVerifier {
 	}
 
 	/**
+	 * Use up the decisions kept for a compatibility layer's requests even when an earlier callback decides the submission.
+	 *
+	 * Without this, a submission that an earlier `woocommerce_fraud_protection_skip_session_verify`
+	 * callback already supplied a decision for leaves the kept decision in place. With it, a kept
+	 * decision of a request with `$source` is used up by the submission that carries its reference,
+	 * and the earlier callback's decision stands.
+	 *
+	 * @internal
+	 *
+	 * @param string $source Verification source of the compatibility layer's request.
+	 */
+	public function register_compatibility_source_used_up_by_earlier_decisions( string $source ): void {
+		if ( ! in_array( $source, $this->sources_used_up_by_earlier_decisions, true ) ) {
+			$this->sources_used_up_by_earlier_decisions[] = $source;
+		}
+	}
+
+	/**
 	 * Find the reference reader for a gateway's submissions.
 	 *
 	 * @param string $gateway_id The submission's gateway.
@@ -388,6 +413,10 @@ class GatewayRequestVerifier {
 	/**
 	 * Supply a reusable decision to the submission that carries its reference.
 	 *
+	 * What an earlier callback returned always stands. The decision it would replace is still used
+	 * up when it was kept for a source registered through
+	 * {@see register_compatibility_source_used_up_by_earlier_decisions()}.
+	 *
 	 * @internal
 	 *
 	 * @param mixed $supplied_decision The filter's default (false), or what an earlier callback returned.
@@ -396,7 +425,8 @@ class GatewayRequestVerifier {
 	 * @return mixed The reused decision, or the incoming value to verify normally.
 	 */
 	public function supply_reused_decision( $supplied_decision, $source, $request_data ) {
-		if ( false !== $supplied_decision || ! is_string( $source ) || ! is_array( $request_data ) ) {
+		$decided_earlier = false !== $supplied_decision;
+		if ( ( $decided_earlier && array() === $this->sources_used_up_by_earlier_decisions ) || ! is_string( $source ) || ! is_array( $request_data ) ) {
 			return $supplied_decision;
 		}
 
@@ -423,7 +453,10 @@ class GatewayRequestVerifier {
 				return $supplied_decision;
 			}
 
-			if ( $record['source'] === $source ) {
+			if (
+				$record['source'] === $source
+				|| ( $decided_earlier && ! in_array( $record['source'], $this->sources_used_up_by_earlier_decisions, true ) )
+			) {
 				return $supplied_decision;
 			}
 
@@ -436,6 +469,10 @@ class GatewayRequestVerifier {
 			// One use only: the decision belongs to this attempt alone.
 			unset( $records[ $record_key ] );
 			$this->set_reusable_decisions( $records );
+
+			if ( $decided_earlier ) {
+				return $supplied_decision;
+			}
 
 			// Changed cart items make a new attempt, which is verified normally.
 			if ( self::get_cart_items_hash() !== $record['cart_hash'] ) {
@@ -502,6 +539,66 @@ class GatewayRequestVerifier {
 				array(
 					'payment_type'      => $gateway_id,
 					'order_id'          => $order->get_id(),
+					'exception_class'   => $e::class,
+					'exception_message' => $e->getMessage(),
+				),
+				true
+			);
+
+			return false;
+		}
+	}
+
+	/**
+	 * Keep a decision with the reference that replaces the one it was kept with.
+	 *
+	 * For a gateway whose server exchanges the reference of the verified request for another one
+	 * before the submission that completes the attempt, such as a setup token that is exchanged
+	 * for a payment token. When `$reference` matches the reference passed to the last
+	 * {@see VerifiedRequest::reuse_decision_for()} call for a gateway that `$gateway_id` matches,
+	 * the decision is kept with `$new_reference` instead, so only a submission that carries
+	 * `$new_reference` reuses it. The decision keeps the cart items it was verified with.
+	 *
+	 * @param string $gateway_id    ID of the gateway.
+	 * @param string $reference     The reference the decision is kept with.
+	 * @param string $new_reference The reference your server created in exchange for it.
+	 * @return bool Whether the decision is now kept with `$new_reference`.
+	 *
+	 * @since 0.4.0
+	 */
+	public function move_kept_decision( string $gateway_id, string $reference, string $new_reference ): bool {
+		try {
+			if ( '' === $reference || '' === $new_reference || ! function_exists( 'WC' ) || ! WC()->session ) {
+				return false;
+			}
+
+			$record_key = $this->get_record_key( $gateway_id );
+			$records    = $this->get_reusable_decisions();
+			$record     = $this->validate_record( $records[ $record_key ] ?? null );
+			if ( null === $record || ! hash_equals( $record['reference'], $reference ) ) {
+				return false;
+			}
+
+			$records[ $record_key ]['reference'] = $new_reference;
+			$this->set_reusable_decisions( $records );
+
+			FraudProtectionController::log(
+				'info',
+				'Moved a kept request decision to the reference that replaces it',
+				array(
+					'event_source' => $record['source'],
+					'session_id'   => $record['session_id'],
+					'payment_type' => $gateway_id,
+				)
+			);
+
+			return true;
+		} catch ( \Throwable $e ) {
+			FraudProtectionController::log(
+				'warning',
+				'Moving a kept request decision failed; the submission will be verified',
+				array(
+					'payment_type'      => $gateway_id,
 					'exception_class'   => $e::class,
 					'exception_message' => $e->getMessage(),
 				),

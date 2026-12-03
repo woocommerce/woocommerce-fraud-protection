@@ -15,7 +15,6 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Notes\AutomaticProtect
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\ExpressCheckoutScriptCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\KustomCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalCompat;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalDecisionReuse;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalPaymentDataCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalScriptCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\SquarePaymentDataCompat;
@@ -177,7 +176,6 @@ class FraudProtectionController /* implements RegisterHooksInterface */ {
 		$container->get( PayPalPaymentDataCompat::class )->register();
 		$container->get( WooPaymentsPaymentDataCompat::class )->register();
 		$container->get( PayPalCompat::class )->register();
-		$container->get( PayPalDecisionReuse::class )->register();
 		$container->get( PayPalScriptCompat::class )->register();
 		$container->get( ExpressCheckoutScriptCompat::class )->register();
 		$container->get( KustomCompat::class )->register();
