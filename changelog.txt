@@ -1,6 +1,6 @@
 *** WooCommerce Fraud Protection Changelog ***
 
-YYYY-xx-xx - version 0.4.0
+2026-12-14 - version 0.4.0
 * Fixed - WP Rocket and NitroPack no longer delay the fraud protection scripts or save their own copy of them, so sites with these plugins always load the current scripts.
 * Dev - The new `woocommerce_fraud_protection_script_attributes` filter sets the attributes on the tags of the fraud protection scripts, for example to exclude them from the script optimization of other caching plugins.
 * Fixed - A matching custom rule now applies to a payment attempt that reuses the decision of an earlier request in the same attempt, such as a PayPal order created from the cart before the billing email was entered. Payments that a cashier records in WooCommerce POS are not affected.
@@ -18,7 +18,7 @@ YYYY-xx-xx - version 0.4.0
 * Updated - The checkout that completes a PayPal Payments order created from the PayPal buttons or a saved PayPal account now reuses the earlier analysis only when it completes that same PayPal order with the same cart items, and these earlier analyses include the PayPal payment details, such as the wallet and whether PayPal runs in sandbox mode.
 * Dev - Payment gateways that create a WooCommerce order and pay it themselves can link it to the verification of its attempt with the new `GatewayRequestVerifier::store_session_id_on_order()`, and `GatewayRequestVerifier` reference readers receive the source of the request whose decision is kept.
 * Updated - The checkout that completes a WooCommerce Subscriptions free trial paid with PayPal Payments now reuses the earlier analysis of the saved PayPal account or card only when PayPal Payments completes the trial with that same saved payment method and the cart items are the same, and this earlier analysis includes the PayPal payment details. A logged-in customer's PayPal account is analyzed again at checkout.
-* Dev - Payment gateways whose provider exchanges the reference of a verified request for another one, such as a setup token for a payment token, can keep the decision with the new reference with the new `GatewayRequestVerifier::move_kept_decision()`.
+* Dev - Payment gateways whose provider exchanges the reference of a verified request for another one, such as a setup token for a payment token, can keep the decision under the new reference by calling the new `GatewayRequestVerifier::move_kept_decision()`.
 
 2026-11-23 - version 0.3.3
 * Added - New `wp wc fraud-protection payment-attempts list` and `get` commands show recorded payment attempts, and new `wp wc fraud-protection custom-rules` commands list, show, create, update, and delete custom rules. They are available when the merchant-facing features are enabled.
