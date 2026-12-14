@@ -86,10 +86,7 @@ class AutomaticProtectionEnabledNoteTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( Note::E_WC_ADMIN_NOTE_INFORMATIONAL, $note->get_type() );
 		$this->assertSame( 'woocommerce-fraud-protection', $note->get_source() );
 		$this->assertSame( 'Fraud prevention is now blocking suspicious payments', $note->get_title() );
-		$this->assertSame(
-			'As of October 20, automatic blocking is on by default. It stops payment attempts flagged as suspicious before they go through. You can review your payment activity or turn off automatic blocking at any time in your fraud prevention settings. <a href="https://woocommerce.com/document/fraud-protection/" target="_blank" rel="noopener noreferrer">Learn more</a>',
-			$note->get_content()
-		);
+		$this->assertNoteContent( $note->get_content() );
 
 		$actions = $note->get_actions();
 		$this->assertCount( 1, $actions );
@@ -392,6 +389,30 @@ class AutomaticProtectionEnabledNoteTest extends FraudProtectionUnitTestCase {
 
 		$this->assertSame( Note::E_WC_ADMIN_NOTE_ACTIONED, Notes::get_note_by_name( AutomaticProtectionEnabledNote::NOTE_NAME )->get_status() );
 		$this->assertAdditionRecorded();
+	}
+
+	/**
+	 * Assert that the note content has the approved copy and one documentation link.
+	 *
+	 * The link attributes are checked one by one because `wp_kses()`, which sanitizes the note content,
+	 * can change their order: WordPress 7.2 outputs `rel` before `target`.
+	 *
+	 * @param string $content The note content.
+	 */
+	private function assertNoteContent( string $content ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- PHPUnit style.
+		$this->assertSame(
+			'As of October 20, automatic blocking is on by default. It stops payment attempts flagged as suspicious before they go through. You can review your payment activity or turn off automatic blocking at any time in your fraud prevention settings. Learn more',
+			wp_strip_all_tags( $content )
+		);
+		$this->assertStringEndsWith( '>Learn more</a>', $content );
+
+		$processor = new \WP_HTML_Tag_Processor( $content );
+		$this->assertTrue( $processor->next_tag(), 'The note must link to the documentation' );
+		$this->assertSame( 'A', $processor->get_tag() );
+		$this->assertSame( 'https://woocommerce.com/document/fraud-protection/', $processor->get_attribute( 'href' ) );
+		$this->assertSame( '_blank', $processor->get_attribute( 'target' ) );
+		$this->assertSame( 'noopener noreferrer', $processor->get_attribute( 'rel' ) );
+		$this->assertFalse( $processor->next_tag(), 'The note must have no other tags' );
 	}
 
 	/**
