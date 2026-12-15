@@ -21,6 +21,7 @@ WordPress hooks link to the WordPress developer reference. WooCommerce hooks lin
 - [The merchant side](#the-merchant-side)
 - [Two attempts, end to end](#two-attempts-end-to-end)
 - [The safety rules, and why they exist](#the-safety-rules-and-why-they-exist)
+- [Appendix: Data sent to the service](#appendix-data-sent-to-the-service)
 
 ## What the plugin does
 
@@ -45,7 +46,7 @@ The plugin never touches card numbers, never changes how a gateway charges a car
 | Term | Meaning |
 |------|---------|
 | **Payment attempt** | One try at paying: placing an order, paying an existing order, or saving a payment method. A shopper who fixes a typo and clicks **Place order** again makes a second attempt. |
-| **Payment surface** | A page where an attempt can start: the checkout, the cart (express buttons), a product page (express buttons), the "Pay for order" page, and My Account > Add payment method. |
+| **Payment surface** | A page where an attempt can start: the checkout, the cart (express buttons), a product page (express buttons), the "Pay for order" page, My Account > Add payment method, and WooCommerce Subscriptions' change payment method form. |
 | **Session** and **session ID** | The service's description of one browser, built by its script (the *SDK*). The session ID identifies it in the verification request. One session ID is used for **one** attempt. |
 | **Verification** | The server-side call that sends an attempt's session ID and context to the service and gets a verdict back. |
 | **Source** | A short string naming the flow that asked for a verification, such as `blocks_checkout` or `pay_for_order`. It shows up in logs and in the attempts log. |
@@ -103,15 +104,15 @@ sequenceDiagram
     WP->>Init: woocommerce_loaded
     Init->>Init: check WooCommerce >= 9.8 and vendor/autoload.php
     Init->>Ctrl: get from container, register()
-    Ctrl->>Ctrl: register gateway compatibility layers
+    Ctrl->>Ctrl: register the gateway services<br/>and compatibility layers
     WP->>Ctrl: init
-    Ctrl->>Ctrl: handle_init(): schema, protectors, trackers,<br/>verifiers, notes, settings page and REST routes
+    Ctrl->>Ctrl: handle_init(): schema, SessionVerifier, protectors,<br/>trackers, notes, settings page and REST routes
 ```
 
 Things to notice:
 
 - **Nothing happens before WooCommerce loads.** The plugin needs WooCommerce's dependency-injection container, so it waits for `woocommerce_loaded`.
-- **Two registration moments.** Compatibility layers register at `woocommerce_loaded`, because some of the gateway hooks they need fire early. Everything else registers on WordPress [`init`](https://developer.wordpress.org/reference/hooks/init/).
+- **Two registration moments.** Compatibility layers register at `woocommerce_loaded`, because some of the gateway hooks they need fire early. So do `GatewayPaymentData` and `GatewayRequestVerifier`, which run the layers' resolvers and reference readers. Everything else registers on WordPress [`init`](https://developer.wordpress.org/reference/hooks/init/).
 - **Components get their dependencies from the container.** Each class has a `final public init()` method that the WooCommerce container calls with the dependencies, and a `register()` method that adds its hooks. [Architecture](../internals/architecture.md) has the details.
 
 ## The browser side: getting a session ID into the request
@@ -132,6 +133,8 @@ The SDK starts working as soon as it loads, so the scripts load with the page wh
 
 A gateway's own script takes another route: `BlackboxScriptHandler::register_scripts_for()` registers the shared scripts, without enqueuing them, as dependencies of the gateway's script, so they load wherever that script loads. On pages that must not load them, they're left out when the scripts are printed.
 
+The shared script tags carry `nowprocket`, `data-no-minify="1"` and `nitro-exclude`, so WP Rocket and NitroPack don't delay, minify or copy them: a copy of the SDK would never be updated, and a delayed SDK wouldn't be ready when the shopper pays. A site can change these attributes with the `woocommerce_fraud_protection_script_attributes` filter.
+
 ### Adding the session ID to the request
 
 Each surface has its own script, because each surface submits payments differently:
@@ -140,18 +143,20 @@ Each surface has its own script, because each surface submits payments different
 |---------|--------|----------------------------|
 | Checkout block | `blocks-checkout.js` | Registers an [`onCheckoutValidation`](https://developer.woocommerce.com/docs/block-development/extensible-blocks/cart-and-checkout-blocks/checkout-payment-methods/checkout-flow-and-events/#oncheckoutvalidation) callback that waits for the session ID and stores it as Store API *extension data* under `woocommerce/fraud-protection` → `blackbox_session_id`. |
 | Classic checkout | `shortcode-checkout.js` | Handles `checkout_place_order`: returns `false` to hold the submission, waits for the session ID, adds a hidden field, and submits the form again. |
-| Pay for order | `pay-for-order.js` | Catches the form's `submit` event in the capture phase, before gateway scripts, waits for the session ID, adds a hidden field, and submits again. A submit started with jQuery's `trigger()` gets a prepared session ID instead. |
+| Pay for order | `pay-for-order.js` | Catches the form's `submit` event in the capture phase, before gateway scripts, waits for the session ID, adds a hidden field, and submits again. A submit started with jQuery's `trigger()` gets a prepared session ID instead. After a payment that stayed on the page, the shopper's next submit gets a new session ID, and a page restored from the back-forward cache drops the old one. |
 | Add payment method | `add-payment-method.js` | Same as pay for order, without the jQuery case. |
-| Express buttons (WooPayments, Stripe, Square) | `express-checkout.js` | Adds a prepared session ID through each gateway's synchronous extension-data filter, or, for Square, to its AJAX request. |
+| Express buttons (WooPayments, Stripe, Square) | `express-checkout.js` | Adds a prepared session ID with `addSessionIdToExtensions()` through each gateway's synchronous extension-data filter, or, for Square, to its AJAX request. |
 | PayPal buttons | `paypal-express.js` | Adds the session ID to PayPal Payments' own `fetch` requests. |
 | Stripe and WooPayments on Add payment method | `stripe-add-payment-method.js`, `woopayments-add-payment-method.js` | Copy the form's session ID into the gateway's setup-intent AJAX request. |
 | Kustom on the Checkout block | `kustom-blocks-checkout.js` | Keeps the prepared session ID in the block's extension data, which Kustom sends with the order it places. Starts a new session once a Kustom attempt has sent that ID. |
 
 All of them go through `window.wcFraudProtection`:
 
-- `acquireSessionIdResult()` asks the SDK to send its latest data (`flush()`) and resolves to `{ sessionId, error }` within a few seconds. It **never rejects**. A timeout or error doesn't by itself mean there's no ID: when the SDK still has a valid session ID, `sessionId` holds it and `error` is empty. Only when there's no usable ID is `sessionId` empty, with `error` saying why.
-- `prepareSessionId()` and `takePreparedSessionId()` keep a session ID ready for code that must add it synchronously, such as an express button's request builder.
-- `reset()` starts a fresh session after an attempt has used the current one.
+- `acquireSessionIdResult()` asks the SDK to send its latest data (`flush()`), or, with an SDK that has no `flush()`, reads the ID with `getSessionId()`, and resolves to `{ sessionId, error }` within a few seconds. It **never rejects**. A timeout or error doesn't by itself mean there's no ID: when the SDK still has a valid session ID, `sessionId` holds it and `error` is empty. Only when there's no usable ID is `sessionId` empty, with `error` saying why. It's internal to the plugin's own scripts.
+- `reset()` starts a fresh session after an attempt has used the current one. The plugin's scripts call it after each attempt that used `acquireSessionIdResult()`.
+- `prepareSessionId()` and `takePreparedSessionId()` keep a session ID ready for code that must add it synchronously, such as an express button's request builder. `takePreparedSessionId()` hands each ID out once and starts a fresh session itself. `addSessionIdToExtensions()` adds the prepared ID to the extension data of a Store API request.
+
+A gateway's own script uses the public methods instead: `takeSessionId()`, which resolves to the session ID for one attempt and starts a fresh session itself, so no `reset()` call is needed, or the prepared ID methods. The [API reference](../api-reference.md#windowwcfraudprotection) documents them.
 
 ### One session ID per attempt
 
@@ -161,11 +166,11 @@ The plugin's contract with the service is that each session ID belongs to one pa
 - use each ID for **exactly one** attempt: when an attempt takes several requests, such as a gateway's own request followed by the final form post, they all carry the same ID, and no later attempt reuses it;
 - start a fresh session after every attempt that used an ID, especially a failed one, where the shopper stays on the page and tries again.
 
-Getting this wrong is a common source of bugs. A script that resets too early sends an ID that no longer matches the shopper's data; one that forgets to reset would send the same ID with two attempts. As a safety net, `acquireSessionIdResult()` never hands out the same ID twice: when the SDK only has an ID that was already handed out, it starts a new session within the same deadline, or reports `reused`. A script whose next request must send the same ID again, to complete the same attempt, hands it over explicitly. [Browser scripts](../internals/browser-scripts.md#handing-out-each-id-once) walks through each script's lifecycle.
+Getting this wrong is a common source of bugs. A script that resets too early sends an ID that no longer matches the shopper's data; one that forgets to reset would send the same ID with two attempts. As a safety net, `acquireSessionIdResult()` never hands out the same ID twice: when the SDK only has an ID that was already handed out, it starts a new session within the same deadline, or reports `reused`. A script whose next request must send the same ID again, to complete the same attempt, copies it over explicitly, as the Stripe and WooPayments scripts on Add payment method copy the form's ID into the setup-intent request. The server doesn't rely on that ID to reuse the earlier request's decision: it ties the two requests through a reference that the gateway's server created (see [Attempts that span several requests](#attempts-that-span-several-requests)). [Browser scripts](../internals/browser-scripts.md#handing-out-each-id-once) walks through each script's lifecycle.
 
 ### When there's no session ID
 
-Sometimes there's no session ID: a content blocker stopped the SDK, the SDK timed out, or a gateway script sent the request without waiting. The request still goes out. The plugin's scripts add the *reason* instead (`timeout`, `sdk_error`, `sdk_unavailable`, `not_ready` or `reused`), in the `wc_fraud_protection_session_id_error` field or the `blackbox_session_id_error` extension key. A request that carries neither field didn't go through the plugin's scripts at all, and the server records `not_submitted`. Any other value becomes `unknown`.
+Sometimes there's no session ID: a content blocker stopped the SDK, the SDK timed out, or a gateway script sent the request without waiting. The request still goes out. The plugin's scripts add the *reason* instead (`timeout`, `sdk_error`, `sdk_unavailable`, `not_ready` or `reused`), in the `wc_fraud_protection_session_id_error` field or the `blackbox_session_id_error` extension key. A request that carries neither field didn't go through the plugin's scripts at all, and the server records `not_submitted`. Any other value becomes `unknown`. The server can also replace an ID that it knows an earlier attempt used with a reason: `PayForOrderProtector` sends `reused`, and `KustomCompat` sends `not_ready`.
 
 > **The server still verifies requests without a session ID.** A missing session ID is not proof of anything, and skipping verification would let anyone bypass the check by blocking one script.
 
@@ -195,6 +200,8 @@ Each protector:
 3. calls `SessionVerifier::verify_session()` with its source;
 4. enforces a `Block` with the error mechanism of its flow, and the generic message from `BlockedSessionMessage`.
 
+`PayForOrderProtector` also checks the submitted ID against the IDs that the order's earlier Pay for order submissions got verified, the latest ten of which it keeps in the order meta. A gateway that submits the form with jQuery's `trigger()` after a payment that stayed on the page still posts the earlier ID, which the browser can't tell from a gateway completing the attempt. The protector verifies such a submission without a session ID, with the `reused` reason.
+
 The message is always generic: "We are unable to process this request online", followed by a support email address when the store has one. It never mentions fraud.
 
 ## The verification pipeline
@@ -205,7 +212,9 @@ The message is always generic: "We are unable to process this request online", f
 flowchart TD
     A["verify_session()"] --> B["Normalize the session ID<br/>(SessionIdNormalizer)"]
     B --> C{"woocommerce_fraud_protection_<br/>skip_session_verify filter<br/>returns a SuppliedDecision?"}
-    C -- yes --> R1["Return the supplied decision<br/>(no service call)"]
+    C -- yes --> R0{"Merchant rule matches<br/>this request?"}
+    R0 -- yes --> R1a["Use the rule's action, record it<br/>(no service call)"]
+    R0 -- no --> R1["Return the supplied decision<br/>(no service call)"]
     C -- "no, or the filter threw" --> D["Resolve payment data<br/>(PaymentDataResolver + gateway resolvers)"]
     D --> E["Collect context<br/>(SessionDataCollector)"]
     E --> F["Find a matching merchant rule<br/>(DecisionHandler::prepare_verification)"]
@@ -222,8 +231,8 @@ flowchart TD
 Step by step:
 
 1. **Normalize the session ID.** The submitted value is untrusted mixed input. A valid string passes through; anything else becomes an invalid marker such as `wcfp-invalid-array`, so the service can tell a malformed value from a missing one.
-2. **Ask whether the decision is already known.** The `woocommerce_fraud_protection_skip_session_verify` filter lets a callback return a `SuppliedDecision`. This is how an attempt that was verified in an earlier request reuses that decision (see [Attempts that span several requests](#attempts-that-span-several-requests)). Only an actionable decision skips the call.
-3. **Resolve the payment data.** `PaymentDataResolver` turns the gateway's posted fields into a `PaymentMethodData`: gateway, payment type, card brand, last four digits, and so on. It starts from the saved WooCommerce payment token when there is one, then runs the `woocommerce_fraud_protection_resolved_payment_data` filter, where gateways and compatibility layers fill in the rest. A failure here leaves the payment data empty but doesn't stop the verification.
+2. **Ask whether the decision is already known.** The `woocommerce_fraud_protection_skip_session_verify` filter lets a callback return a `SuppliedDecision`. This is how an attempt that was verified in an earlier request reuses that decision (see [Attempts that span several requests](#attempts-that-span-several-requests)). Only an actionable decision skips the call. Since 0.4.0, a merchant rule that matches this request still replaces it, because the earlier request may have run before the attempt's final details, such as the billing email, existed. Only a supplier whose payments involve no shopper turns that off, by creating the `SuppliedDecision` with `$apply_merchant_rules` set to `false`: the plugin's own `WcposCompat` does so for payments that a cashier records at a WooCommerce POS till.
+3. **Resolve the payment data.** `PaymentDataResolver` turns the gateway's posted fields into a `PaymentMethodData`: gateway, payment type, card brand, last four digits, and so on. It starts from the saved WooCommerce payment token when there is one, then runs the `woocommerce_fraud_protection_resolved_payment_data` filter to fill in the rest. `GatewayPaymentData` hooks that filter and runs the one resolver registered for the attempt's gateway: the gateway's own, or else a compatibility layer's (Stripe, WooPayments, Square or PayPal Payments) while the gateway doesn't declare `fraud_protection_payment_data`. Other code can still hook the filter directly. A failure here leaves the payment data empty but doesn't stop the verification.
 4. **Collect the context.** `SessionDataCollector` gathers the store and plugin versions, the shopper's session, the customer and their addresses, the order or cart, and the events the trackers recorded. When there's no session ID, the verifier adds the reason.
 5. **Match merchant rules.** Before calling the service, the plugin finds the first active merchant rule that matches the attempt. The service is still called, so the attempt is recorded with the service's verdict too.
 6. **Call the service.** `ApiClient::verify()` sends the context to the service through a signed Jetpack Connection request, with a 3-second timeout. Transport errors, timeouts, error statuses, unreadable responses and missing or unknown decisions all become a synthetic `Allow`, which still goes through step 8. The one exception is HTTP 413, which means the service rejected the request itself: it becomes a synthetic `Block`, recorded with the `request_rejected` trigger, and it too goes through step 8. So a matching merchant block rule is enforced even when the service can't be reached. The attempt is then recorded with the rule's trigger (`allow_rule` or `block_rule`); the `verify_error` trigger is used only when no rule matched.
@@ -255,22 +264,23 @@ flowchart TD
 
 The order matters:
 
-- **Merchant rules win.** A rule is the merchant's explicit choice, so it overrides the service, the filter and the automatic-protection setting. A block rule blocks even when automatic protection is off.
+- **Merchant rules win.** A rule is the merchant's explicit choice, so it overrides the service, the `automated_decision` filter and the automatic-protection setting. Since 0.4.0, it also overrides a decision supplied through the skip filter, unless the supplier turned that off. A block rule blocks even when automatic protection is off.
 - **The filter can override automated decisions only.** Extensions use `woocommerce_fraud_protection_automated_decision` to allowlist trusted customers, for example. If a callback throws or returns garbage, the decision that entered the filter stands. An error must not turn a block into an allow, nor create a new block.
 - **Automatic protection is the last switch.** When a merchant turns automatic blocking off, automated blocks become allows, but they're still recorded as blocks, so the merchant can see what would have happened.
 
 ## What happens after the decision
 
 - **The protector enforces it.** A `Block` stops the request; an `Allow` lets WooCommerce continue to the gateway.
-- **The attempt is recorded.** `SessionEventRecorder` writes a row to the `wc_fraud_protection_sessions` table: the decision received, the final status, the trigger (`blackbox`, `verify_error`, `request_rejected`, `allow_rule` or `block_rule`), and a few customer fields for the merchant's attempts list. A supplied decision skips the call and records nothing, and nothing is recorded while the database schema isn't installed.
-- **The session ID follows the order.** For the classic checkout, the order doesn't exist yet at verification time, so the session ID waits in the WooCommerce session and `SessionVerifier::persist_session_id_to_order()` copies it to the order on `woocommerce_checkout_order_created`.
+- **The attempt is recorded.** `SessionEventRecorder` writes a row to the `wc_fraud_protection_sessions` table: the decision received, the final status, the trigger (`blackbox`, `verify_error`, `request_rejected`, `allow_rule` or `block_rule`), and a few customer fields for the merchant's Payment activity list. A supplied decision skips the call and records nothing, unless a merchant rule replaced it (which can't happen when the decision was created with `$apply_merchant_rules` set to `false`), and nothing is recorded while the database schema isn't installed.
+- **The session ID follows the order.** For the classic checkout, the order doesn't exist yet at verification time, so the session ID waits in the WooCommerce session and `SessionVerifier::persist_session_id_to_order()` copies it to the order on `woocommerce_checkout_order_created`. A reused decision brings the session ID of the earlier verification to the order. For an order that a gateway creates from the cart and pays itself, without a WooCommerce submission, the gateway links it with `GatewayRequestVerifier::store_session_id_on_order()`; the PayPal Payments compatibility layer does this for the orders that PayPal Payments places straight from its buttons.
 - **Nothing else persists.** A block doesn't follow the shopper. The next attempt is verified from scratch. The plugin doesn't empty the cart, hold the order, or keep a list of blocked shoppers.
 
 ## Attempts that span several requests
 
 Some payment flows don't fit in one request. The shopper's browser first talks to the gateway through the gateway's own endpoint, and only later submits the WooCommerce form:
 
-- **PayPal** creates a PayPal order through an AJAX request when the shopper clicks the PayPal button. The WooCommerce checkout that completes the purchase comes later.
+- **PayPal Payments** creates a PayPal order through an AJAX request when the shopper clicks a PayPal button. The checkout or Pay for order submission that completes the purchase comes later.
+- **PayPal Payments with a WooCommerce Subscriptions free trial** has nothing to charge yet, so it saves the PayPal account or card instead: it creates a *setup token*, which its server then exchanges for a *payment token*. The checkout that completes the trial comes later and uses the payment token.
 - **Stripe and WooPayments on Add payment method** create and confirm a *setup intent* in their own AJAX request, before the form post. Confirming it already sends the card to the issuer, so verifying only the final form post would be too late.
 
 The plugin verifies the first request, because that's the last point before the card reaches the network. The final submission still runs through its protector. Verifying it again would score the same attempt twice, and it would also need a second session ID that the browser no longer has. So the first request *keeps* its decision, and the final submission *reuses* it:
@@ -288,21 +298,26 @@ sequenceDiagram
     V-->>G: Allow (VerifiedRequest)
     G->>G: create provider order (reference)
     G->>V: reuse_decision_for(reference)
-    V->>S: keep {decision, reference, cart hash, source}
+    V->>S: keep {decision, session ID, reference,<br/>cart items hash, source}
     G-->>B: reference
     B->>P: checkout submission carrying the reference
-    P->>V: skip_session_verify filter
-    V->>S: read and delete the record
-    V-->>P: SuppliedDecision (if reference and cart match)
+    P->>V: skip_session_verify filter (through SessionVerifier)
+    V->>V: read the reference (reference reader)
+    V->>S: read the record, delete it if the reference matches
+    V-->>P: SuppliedDecision (if the cart items match too)
+    Note over P: SessionVerifier applies a matching merchant rule instead
 ```
 
 The rules that keep this safe:
 
-- **The record belongs to one attempt.** A matching submission uses it once and deletes it, and a submission whose cart items changed is verified instead. A submission with the same source as the request that kept the decision never reuses it.
+- **The record belongs to one attempt.** A gateway keeps one decision at a time in the shopper's WooCommerce session, and a newer one replaces it. A matching submission uses it once and deletes it, and a submission whose cart items changed since the request was verified is verified instead. A submission with the same source as the request that kept the decision never reuses it.
 - **The evidence comes from the server.** The reference must be a value the gateway's server created while handling the verified request, such as a PayPal order ID. A query parameter or form field that only *claims* the attempt was verified proves nothing.
+- **Merchant rules still apply.** Since 0.4.0, they're checked against the submission that reuses the decision, because the first request can run before the shopper enters the billing email, as when a PayPal order is created from the cart.
 - **A failure to reuse means verifying again,** never allowing by default.
 
-`GatewayRequestVerifier` is the public version of this mechanism for gateways. The PayPal and Stripe compatibility layers have their own single-use records, bound to the evidence their flows offer: the PayPal order, or the session ID, user and payment method of a Stripe setup intent. [Compatibility layers](../internals/compatibility-layers.md) has the details.
+A gateway whose server exchanges the reference for another one before the final submission, such as a setup token for a payment token, moves the kept decision to the new reference with `move_kept_decision()`.
+
+`GatewayRequestVerifier` is the public version of this mechanism for gateways: the [integration guide](../integration-guide.md#3-verify-the-request-and-reuse-its-decision) shows the flow. The compatibility layers for PayPal Payments, Stripe and WooPayments use it too, through internal registration methods, so a gateway's own reference reader, or its declaration of the matching feature, replaces theirs. Their references are the PayPal order, the payment token of a PayPal free trial, and the payment method of a Stripe or WooPayments setup intent, accepted only after reading the posted setup intent from the provider. [Compatibility layers](../internals/compatibility-layers.md) has the details.
 
 ## Collecting context: the trackers
 
@@ -325,9 +340,9 @@ Some outcomes only become known after the attempt: a payment is captured, a card
 When the merchant-facing features are enabled, the plugin adds:
 
 - a **Fraud prevention** tab under WooCommerce > Settings, a React app in `client/` compiled into `build/`;
-- the **automatic protection** toggle, stored in `woocommerce_fraud_protection_automatic_protection`;
-- the **checkout attempts** list, read from the sessions table through `GET /wc-admin/fraud-protection/sessions`;
-- **merchant rules**: allow or block by email or IP address, stored in the rules table and managed through `/wc-admin/fraud-protection/rules`;
+- the **Automatic blocking** setting, which the code calls automatic protection, stored in `woocommerce_fraud_protection_automatic_protection`;
+- the **Payment activity** list of recorded attempts, read from the sessions table through `GET /wc-admin/fraud-protection/sessions`, and also available through the `wp wc fraud-protection payment-attempts` commands;
+- **Custom rules**, which this chapter calls merchant rules: allow or block by email or IP address, stored in the rules table and managed through `/wc-admin/fraud-protection/rules` and the `wp wc fraud-protection custom-rules` commands;
 - admin notes in the WooCommerce Inbox.
 
 [Admin and operations](../internals/admin-and-operations.md) covers these pieces.
@@ -439,3 +454,90 @@ Shoppers see a generic message. Logs that leave the store go through `LogContext
 ## Next
 
 [Chapter 4](04-gateway-specific-flows.md) covers the flows where a gateway or another extension takes the payment outside WooCommerce's own forms, and how the plugin protects them.
+
+## Appendix: Data sent to the service
+
+Data about a payment attempt reaches the service by two paths:
+
+- **From the browser:** the service's SDK collects data on the payment surfaces and sends it to the service directly. The plugin only configures it.
+- **From the store's server:** the plugin sends verification and report requests.
+
+### What the plugin gives the SDK
+
+`BlackboxScriptHandler` loads the SDK from `https://blackbox-api.wp.com/v1/dist/v.js`, and `blackbox-init.js` configures it with two values:
+
+| Value | Contents |
+|-------|----------|
+| `apiKey` | `woo:` followed by the site's Jetpack blog ID. It identifies the store. |
+| `identityKey` | The value of the `wfp_id` identity cookie: 32 hexadecimal characters, created in the browser when the cookie doesn't exist yet. |
+
+The plugin's other scripts never send anything to the service. They only add the session ID, or the reason why there's none, to the request the browser sends to the store.
+
+### What the SDK collects
+
+The SDK is the service's code, not the plugin's, and the service decides what it collects. In broad terms, it collects:
+
+- identifiers that it keeps in browser storage and a cookie, both on the store's domain and on the service's domain;
+- the full address of the page it runs on, and the store's origin;
+- characteristics of the device and the browser, such as the browser and operating system and their versions, language, timezone, screen and window sizes, graphics hardware, installed fonts and plugins, and the network connection type;
+- signals that tell a browser driven by a person from an automated one;
+- the timing of the shopper's interactions with the page: key presses, clicks, pointer movements and touches, and counts of scrolls, pastes and other input events;
+- how long the SDK takes to load and to complete its own requests;
+- the solution when the service asks the shopper to complete a challenge.
+
+The SDK doesn't record which keys are pressed, the text typed or pasted, or the names and values of form fields.
+
+Like any web server, the service also receives the IP address and the HTTP headers of the SDK's requests.
+
+### Requests from the store's server
+
+`ApiClient` sends two kinds of request to `https://blackbox-api.wp.com/v1`. Both are signed with the site's Jetpack connection, and nothing is sent when the site has no Jetpack blog ID. The session ID goes in the path, unchanged, and is repeated in the body as `session_id`. No value in the body is hashed.
+
+#### Verification: `POST /verify/{session_id}`
+
+`SessionVerifier` sends one verification for each attempt that a protector or compatibility layer checks, unless the `woocommerce_fraud_protection_skip_session_verify` filter supplies the decision. The body has three top-level fields besides `session_id`:
+
+| Field | Contents |
+|-------|----------|
+| `visitor_ip` | `$_SERVER['REMOTE_ADDR']` when it's a valid IP address, otherwise `null`. |
+| `full_headers` | All the headers of the request that the store received, except `cookie`, `authorization`, `proxy-authorization`, `authentication`, `x-api-key`, `www-authenticate`, `x-wp-nonce`, `x-woo-session` and `nonce`. Headers with malformed names are skipped. When the host provides them, the location values `GEOIP_COUNTRY_CODE`, `GEOIP_ASN`, `GEOIP_REGISTERED_COUNTRY_CODE`, `GEOIP_CITY`, `GEOIP_LATITUDE`, `GEOIP_LONGITUDE` and `GEOIP_TIME_ZONE` and the `HTTP_X_IS_CRAWLER` flag are added. |
+| `context` | The attempt's data, described below. Empty strings and `null` values are removed from it. |
+
+`context` contains:
+
+| Key | Contents |
+|-----|----------|
+| `wc_version`, `fraud_protection_version` | The WooCommerce and plugin versions. |
+| `source` | The flow that asked for the verification, such as `blocks_checkout` or `pay_for_order`. |
+| `session` | `wc_identity_id`, the `wfp_id` value; `email`, the account email of a logged-in user; and `session_id_error` when the session ID is empty: `not_submitted`, `timeout`, `sdk_error`, `sdk_unavailable`, `not_ready`, `reused` or `unknown`. |
+| `customer` | `billing_email`; `billing_address` with first and last name, address lines, city, state, postcode, country and phone; `shipping_address` with the same fields except the phone; and `lifetime_order_count` for registered customers. |
+| `order` | `order_id` (`0` before the order exists), `customer_id` (the user ID or `guest`), `total`, `items_total`, `shipping_total`, `tax_total`, `shipping_tax_rate`, `discount_total`, `currency`, `cart_hash`, and `items`. Each item has `product_id`, `name`, `category`, `sku`, `quantity`, `unit_price`, `unit_tax_amount`, `unit_discount_amount`, `product_type`, `is_virtual`, `is_downloadable` and `attributes`. |
+| `collected_events` | The events that the [trackers](#collecting-context-the-trackers) recorded in the WooCommerce session, each with its type and time, and `collected_events_truncated` when older events were dropped. The cart events carry product IDs and quantities. On the classic checkout, a change of the billing or shipping country records the billing and shipping details entered so far, and the gateway chosen. A saved payment token records its ID, type, gateway, user ID, card type, last four digits and expiry. |
+| `payment` | `gateway`, `payment_type`, `is_saved_payment_method`, `transaction_mode` (`test`, `live` or `unknown`), `merchant_identifier` and `merchant_identifier_type` (the gateway account or location), and `instrument`: `brand`, `funding`, `last4`, `bin`, `fingerprint`, `country`, `exp_month`, `exp_year`, `billing_postcode`, `wallet`, `payer_email`, `bank_code`, `cvc_check`, `avs_address_check` and `avs_postcode_check`. Which of these are present depends on the gateway; [Compatibility layers](../internals/compatibility-layers.md) describes what each one resolves. |
+| `payment_gateway_plugin_version` | The version of the gateway's plugin. |
+| `automatic_protection_status`, `automatic_protection_source` | The merchant's automatic protection setting and where it came from. |
+| `matched_rule_action`, `matched_rule_type` | Whether a merchant rule matched (`allow`, `block` or `none`) and its field (`email`, `ip` or `none`). The email or IP address in the rule isn't sent. |
+
+The order-based flows (the checkout block, "Pay for order" and subscription payment changes) take the customer and order data from the order. The others take them from the customer session and the cart.
+
+The raw request data, such as the posted form or the Store API `payment_data` and `extensions`, isn't sent. The plugin only reads the payment details and the session ID error from it.
+
+#### Reports: `POST /report/{session_id}`
+
+Reports have no `visitor_ip` or `full_headers`. There are two kinds:
+
+- **Payment outcomes,** sent when an extension calls `FraudProtectionReporter::report()` for an order with a session ID. The body has `report_id`, `source` (`chargeback`, `manual_review` or `api`), `notes`, `occurred_at`, `correlation_dispute_id`, and a `context` with the outcome's type, result, reason, liability shift, amount and currency, the gateway, the order ID, the gateway's transaction, payment attempt, dispute, refund and network transaction IDs, and the same `instrument` fields as a verification. The extension supplies these values. The [API reference](../api-reference.md#fraudprotectionreporter) documents them.
+- **Rule feedback,** sent when the merchant creates an allow or block rule from a recorded attempt. The body has `report_id`, `source` (`manual_review`), `asserted_label` (`good` or `bad`), `notes`, and a `context` with the rule event (`created`) and the rule's action, field (`email` or `ip`) and operator. The rule's email or IP address isn't sent.
+
+#### Changing what's sent
+
+Extensions can change two parts of the verification:
+
+- `woocommerce_fraud_protection_resolved_payment_data`, directly or through a `GatewayPaymentData` resolver, changes the `payment` data.
+- `woocommerce_fraud_protection_skip_session_verify` replaces the whole verification with a decision, so nothing is sent.
+
+No filter changes the rest of the body or the forwarded headers.
+
+### What stays in the store
+
+The plugin also keeps some of this data locally: session IDs in the order meta, the tracked events in the WooCommerce session, the attempts log, and the merchant rules. [Data and storage](../internals/data-and-storage.md) lists them. `ApiClient` also writes the body of each request to the WooCommerce log, at the `info` level, with the headers replaced by their count.

@@ -30,7 +30,7 @@ A gateway is a subclass of [`WC_Payment_Gateway`](https://woocommerce.github.io/
 | Member | Purpose |
 |--------|---------|
 | `$id` | The gateway ID: posted as `payment_method`, stored on the order, used in field and hook names. For example `stripe`, `woocommerce_payments`, `ppcp-gateway`, `square_credit_card`. |
-| [`$supports`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#property_supports) | Feature strings, such as `products`, `refunds`, `tokenization`, `add_payment_method`, `subscriptions`. It's an open list: Fraud Protection adds its own `fraud_protection_*` features. |
+| [`$supports`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#property_supports) | Feature strings, such as `products`, `refunds`, `tokenization`, `add_payment_method`, `subscriptions`. It's an open list: Fraud Protection defines its own `fraud_protection_*` features, which a gateway adds to [declare a native integration](../integration-guide.md#payment-gateways). |
 | [`is_available()`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#method_is_available) | Whether the gateway can be used for this request (enabled, currency, amount, country). |
 | [`payment_fields()`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#method_payment_fields) | The HTML under the gateway's radio button on classic forms. |
 | [`validate_fields()`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#method_validate_fields) | Validation before payment. Adds error notices to stop. |
@@ -297,7 +297,7 @@ sequenceDiagram
 ### Other PayPal flows
 
 - **Fastlane** (`ppcp-axo-gateway`) works like [Square](#square): the browser posts a card token, and [`process_payment()`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#method_process_payment) creates and captures the PayPal order on the server.
-- **Saving a PayPal account or a card** for later uses a vault setup token. On Add payment method, the browser calls `ppc-create-setup-token`, the buyer approves at PayPal, and `ppc-create-payment-token` stores the WooCommerce token. Some checkout flows, such as free trials, create setup tokens too.
+- **Saving a PayPal account or a card** for later uses a vault setup token. On Add payment method, the browser calls `ppc-create-setup-token`, the buyer approves at PayPal, and `ppc-create-payment-token` stores the WooCommerce token. Some checkout flows create setup tokens too: for a WooCommerce Subscriptions free trial, the browser calls `ppc-create-setup-token`, then PayPal Payments exchanges the setup token for a payment token (through `ppc-create-payment-token` or `ppc-update-customer-id`) and the checkout completes the trial with it. The WooCommerce session holds it for that checkout: a guest's payment token in `ppcp_guest_payment_for_free_trial`, and a logged-in customer's card in `ppcp_card_payment_token_for_free_trial`, as the ID of the WooCommerce token that holds it. A logged-in customer's PayPal account is kept in neither.
 - **Paying with a saved PayPal account** while changing the funding source in PayPal's sheet (the vault component) creates the PayPal order through `ppc-vault-create-order` instead of `ppc-create-order`.
 - **PayPal Payments' own reCAPTCHA**, when enabled, checks the same create-order request (on `woocommerce_paypal_payments_create_order_request_started`) as well as the classic and block checkouts.
 

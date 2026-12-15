@@ -44,8 +44,7 @@ Each gap has a class under `src/Internal/FraudProtectionPlugin/Compat/`. They re
 | `PayPalPaymentDataCompat` | PayPal Payments | Resolves the merchant identifier, transaction mode and saved wallet data. |
 | `ExpressCheckoutScriptCompat` | WooPayments, Stripe, Square | Loads `express-checkout.js` where express buttons render. |
 | `PayPalScriptCompat` | PayPal Payments | Loads `paypal-express.js` on every PayPal payment surface. |
-| `PayPalCompat` | PayPal Payments | Verifies PayPal's create-order, setup-token and vault-order requests. |
-| `PayPalDecisionReuse` | PayPal Payments | Lets the final checkout reuse the create-order decision. |
+| `PayPalCompat` | PayPal Payments | Verifies PayPal's create-order, setup-token and vault-order requests, and lets the submission that completes them reuse the decision. |
 | `StripeSetupIntentCompat` | Stripe | Verifies Stripe's setup-intent AJAX request, and lets the form post reuse the decision. |
 | `WooPaymentsSetupIntentCompat` | WooPayments | Does the same for WooPayments' setup-intent AJAX request. |
 | `KustomCompat` | Kustom | Gets the session ID to the orders that Kustom's embedded checkout places, and keeps each ID to one attempt. |
@@ -58,16 +57,15 @@ These layers hook into *other plugins'* internals: their hook names, field names
 
 ## Payment data resolvers
 
-`PaymentDataResolver` builds a baseline `PaymentMethodData` (from a saved WooCommerce token when there is one) and passes it through the `woocommerce_fraud_protection_resolved_payment_data` filter. The payment-data layers hook that filter. Each one:
+`PaymentDataResolver` builds a baseline `PaymentMethodData` (from a saved WooCommerce token when there is one) and passes it through the `woocommerce_fraud_protection_resolved_payment_data` filter. `GatewayPaymentData` hooks that filter and runs the resolver registered for the attempt's gateway: the gateway's own, or else a payment-data layer's, unless the gateway or its family's main gateway declares `fraud_protection_payment_data`. Each layer's resolver:
 
-1. returns the incoming value unchanged when the gateway isn't theirs;
-2. reads the gateway's posted fields, such as a Stripe `pm_...` payment method ID;
-3. when needed, asks the gateway's API for the details;
-4. on partial success, keeps every incoming field and adds only what it resolved.
+1. reads the gateway's posted fields, such as a Stripe `pm_...` payment method ID;
+2. when needed, asks the gateway's API for the details;
+3. on partial success, keeps every incoming field and adds only what it resolved.
 
 Two things make this subtle:
 
-- **Gateway IDs come in families.** Stripe registers `stripe`, `stripe_sepa`, `stripe_ideal` and more; WooPayments registers `woocommerce_payments` and `woocommerce_payments_*`; PayPal uses `ppcp-*`. A layer must match the whole family, and only that family.
+- **Gateway IDs come in families.** Stripe registers `stripe`, `stripe_sepa`, `stripe_ideal` and more; WooPayments registers `woocommerce_payments` and `woocommerce_payments_*`; PayPal uses `ppcp-*`. A layer registers a pattern that matches the whole family, and only that family, such as `ppcp-*`, and names the family's main gateway, whose declaration covers them all.
 - **The posted fields differ by surface.** The block checkout sends `payment_data` as a list of key-value pairs, the classic checkout posts flat fields, and Add payment method posts a setup intent instead of a payment method. The same layer must handle all of them.
 
 ## Express checkouts
@@ -86,7 +84,7 @@ The gateways build that data **synchronously**, inside the wallet's callback, so
 Square's wallet buttons need two more pieces:
 
 - On product, cart and classic checkout pages, they post the order to Square's own endpoint, `?wc-ajax=square_digital_wallet_process_checkout`, which runs the classic checkout process, so `ShortcodeCheckoutProtector` verifies it. Square has no filter for the request, so `express-checkout.js` adds the prepared session ID, or `not_ready`, to its body with a jQuery AJAX prefilter. `ExpressCheckoutScriptCompat` loads the script when Square enqueues `wc-square-digital-wallet`.
-- On Pay for order, they submit the form with jQuery's `trigger( 'submit' )`, which fires no native `submit` event. `pay-for-order.js` adds a jQuery `submit` handler for this case, which adds a prepared session ID without holding the submit (see [Browser scripts](../internals/browser-scripts.md#submits-started-with-jquery)).
+- On Pay for order, they submit the form with jQuery's `trigger( 'submit' )`, which fires no native `submit` event. `pay-for-order.js` adds a jQuery `submit` handler for this case, which adds a prepared session ID without holding the submit (see [Browser scripts](../internals/browser-scripts.md#submits-started-with-jquery)). When the form still holds an earlier attempt's session ID, the handler leaves it, and `PayForOrderProtector` verifies the attempt without a session ID, with the `reused` reason.
 
 ## Kustom's embedded checkout
 
@@ -116,13 +114,14 @@ PayPal's buttons create a PayPal order **before** the WooCommerce order exists:
 The plugin covers it with three layers and a script:
 
 - `PayPalScriptCompat` loads `paypal-express.js` on every surface where PayPal renders buttons: product, cart, mini-cart, classic and block checkout, Pay for order, Add payment method, and the Subscriptions change-payment-method form.
-- `paypal-express.js` wraps `fetch` and adds the session ID to PayPal Payments' supported requests.
-- `PayPalCompat` verifies the create-order request, the vault-order request that pays with a saved PayPal account, and the setup-token request that saves an account or card. It blocks them on a `Block`, and associates the PayPal order with the verification.
-- `PayPalDecisionReuse` supplies that decision through `woocommerce_fraud_protection_skip_session_verify` when the final submission matches the PayPal order that was verified, so the attempt is scored once. A blocked create-order request never creates a PayPal order, so there's nothing to complete.
+- `paypal-express.js` wraps `fetch` and adds the session ID to the PayPal Payments requests that `PayPalCompat` still verifies. Requests that PayPal Payments verifies itself, once it declares the matching features, keep the session ID it sends.
+- `PayPalCompat` verifies the create-order request, the vault-order request that pays with a saved PayPal account, and the setup-token request that saves an account or card. It blocks them on a `Block`. For a create-order or vault-order request, it keeps the decision through `GatewayRequestVerifier`, with the ID of the PayPal order that the request creates, so the checkout, Pay for order or change-payment-method submission that completes that PayPal order, with the same cart items, reuses it, and the attempt is scored once. A blocked create-order request never creates a PayPal order, so there's nothing to complete. When PayPal Payments creates and pays the WooCommerce order itself (Pay Now), the layer stores the session ID on it with `store_session_id_on_order()`.
+- A setup token at checkout belongs to a WooCommerce Subscriptions free trial: PayPal Payments exchanges it for a payment token, which completes the trial at checkout. PayPal Payments has no hooks for either token, so the layer reads them from PayPal's API responses, keeps the decision with the setup token, and moves it to the payment token. The checkout reuses it only when its gateway completes the trial with that token. A logged-in customer's PayPal account isn't kept in a token, so that checkout is verified again.
+- Each PayPal verification discards the decision kept by the one before, so the latest PayPal request decides the attempt.
 
 Keeping one session ID per attempt takes care here, because PayPal's requests and the checkout belong to the same attempt:
 
-- A setup-token or vault-order decision is reused only when the checkout sends the same session ID. So after a confirmed success, `paypal-express.js` hands that ID over to the checkout's next acquisition, as long as PayPal is still the selected gateway then.
+- The checkout gets its own session ID: the decision is reused through the PayPal order or the payment token, not through the session ID.
 - When the shopper closes PayPal and pays with another gateway, the script starts a new session for that payment.
 - On the Checkout block, PayPal's card fields send their request while the block is already processing the order, so that request sends the checkout's session ID instead of acquiring its own.
 
@@ -142,10 +141,10 @@ On My Account > Add payment method, Stripe and WooPayments don't wait for the fo
 
 - hooks `wc_stripe_is_valid_create_and_confirm_setup_intent_captcha`, which Stripe applies after its own nonce and rate-limit checks and before it creates the intent, and verifies there;
 - on a `Block`, responds with Stripe's error shape and stops;
-- keeps the decision in the WooCommerce session, with the session ID, the user and the verified payment method;
-- supplies it to the form post of the same attempt, once, when the session ID and the user match. A kept block is always supplied; a kept allow isn't when the setup intent now holds a different payment method, and the form post is verified instead.
+- keeps the decision through `GatewayRequestVerifier`, with the verified payment method as the reference;
+- lets the form post reuse it, once, only when the setup intent that the form posts, read from Stripe, holds that payment method. Otherwise, including when the setup intent can't be read, the form post is verified.
 
-The last condition matters. The browser holds the setup intent's client secret, so Stripe's browser API can attach a different card to the same intent after the AJAX request. An allow for one card must not save another.
+Reading the setup intent matters. The browser holds the setup intent's client secret, so Stripe's browser API can attach a different card to the same intent after the AJAX request. An allow for one card must not save another.
 
 `stripe-add-payment-method.js` copies the form's session ID into Stripe's AJAX request, and resets the attempt when the setup fails in the browser.
 
@@ -154,7 +153,7 @@ WooPayments follows the same steps with its `create_setup_intent` AJAX request, 
 - The layer verifies on `wcpay_create_and_confirm_setup_intention_request`, which WooPayments applies right before it sends the setup intent, after its nonce, fraud-prevention and rate-limit checks. WooPayments also applies it when it saves a card for a $0 checkout order, where the checkout protectors already verify, so the layer acts only in the `create_setup_intent` request.
 - It verifies the payment method that the request confirms, because WooPayments reads it from `wcpay-confirmation-token` before `wcpay-payment-method`, and the two can differ.
 - WooPayments sends the request with `fetch()`, so the script wraps `fetch()` instead of using a jQuery prefilter.
-- On the form post, `WooPaymentsPaymentDataCompat` resolves the card of the posted setup intent, because that's the one WooPayments saves.
+- On the form post, the layer reads the posted setup intent from WooPayments before the decision is reused, as for Stripe, and `WooPaymentsPaymentDataCompat` resolves the card of that setup intent, because that's the one WooPayments saves.
 
 ## WooCommerce Subscriptions: change payment method
 
@@ -172,7 +171,7 @@ Renewals have no browser and are not verified. They charge a payment method that
 
 WooCommerce POS (WCPOS) lets a cashier take payment at a till. When a cashier records cash or another POS tender, WCPOS pays the order through the Pay for order flow, from the cashier's device. There's no shopper browser to assess.
 
-`WcposCompat` supplies an `Allow` through the skip filter only when all of these hold: the source is `pay_for_order`, the request is a WCPOS request with a valid cashier token for a user who can access the POS, and the gateway is a WCPOS gateway. Card payments taken in the POS through other gateways are still verified.
+`WcposCompat` supplies an `Allow` through the skip filter only when all of these hold: the source is `pay_for_order`, the request is a WCPOS request with a valid cashier token for a user who can access the POS, and the gateway is a WCPOS gateway. Card payments taken in the POS through other gateways are still verified. Unlike other supplied decisions, this `Allow` isn't replaced by a matching merchant rule (`$apply_merchant_rules = false`), because no shopper is involved.
 
 This is the one place where the evidence for skipping comes from another plugin rather than this one, and the class documents why the token can't be forged by a shopper.
 
@@ -183,10 +182,10 @@ The compatibility layers work, but they're fragile and they live in the wrong pl
 The pieces:
 
 - **Declarations.** A gateway adds `FraudProtectionFeature` strings to its [`$supports`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#property_supports) array: `fraud_protection_payment_data`, `fraud_protection_checkout`, `fraud_protection_add_payment_method`, `fraud_protection_express_checkout`. Other extensions register `FraudProtectionIntegration` strings, such as `change_payment_method`, under their plugin slug: they hook the `woocommerce_fraud_protection_register_native_integrations` action and call `register()` on the `NativeIntegrationRegistry` it passes. The action fires once per request, the first time a compatibility layer asks.
-- **Standing aside.** Each compatibility layer asks `GatewayNativeSupport` or `ExtensionNativeSupport` inside its hook callbacks whether the matching feature is declared, and does nothing if it is. The check must run inside the callbacks: gateway instances don't exist until [`WC_Payment_Gateways`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateways.html) initializes them, after [`init`](https://developer.wordpress.org/reference/hooks/init/).
+- **Standing aside.** Each compatibility layer asks `GatewayNativeSupport` or `ExtensionNativeSupport` inside its hook callbacks whether the matching feature is declared, and does nothing if it is. A layer's resolver or reference reader gets the same check from the service it's registered with, except `PayPalCompat`'s reader, which makes it itself. The check must run inside the callbacks: gateway instances don't exist until [`WC_Payment_Gateways`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateways.html) initializes them, after [`init`](https://developer.wordpress.org/reference/hooks/init/).
 - **Public building blocks.** `GatewayPaymentData`, `GatewayRequestVerifier`, `BlackboxScriptHandler::register_scripts_for()`, `ClassicFormRequestData`, and the browser methods `takeSessionId()`, `prepareSessionId()`, `takePreparedSessionId()` and `addSessionIdToExtensions()`.
 
-A gateway switches a built-in layer off by **declaring** the matching feature; registering a resolver or reference reader alone doesn't. `GatewayPaymentData` and `GatewayRequestVerifier` also have internal `register_compatibility_*()` methods, so that future layers built on those public services give way to a gateway's own registration, whichever registers first. No current layer uses them yet.
+A gateway switches a built-in layer off by **declaring** the matching feature. The payment-data layers and the request layers for PayPal Payments, Stripe and WooPayments register through internal `register_compatibility_*()` methods of `GatewayPaymentData` and `GatewayRequestVerifier`, so a gateway's own `register_resolver()` or `register_reference_reader()` also replaces the layer's resolver or reference reader, whichever registers first. Only a declaration stops a layer from verifying requests and loading scripts.
 
 **The [integration guide](../integration-guide.md) is the starting point for an extension developer.** It explains which integration a gateway needs, how to declare it, and what to implement, with a short example of each. The [API reference](../api-reference.md) documents every public class, hook and browser method, and the [example integrations](../../examples/README.md) are two complete plugins that the test suite runs.
 

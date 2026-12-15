@@ -21,7 +21,7 @@ This reference describes each script under `assets/js/`: when it loads, what it 
 ## Rules every script follows
 
 - **Fail open.** A script never stops a payment. It never rejects, never throws out of a handler, and sends the request without a session ID when it has none.
-- **Take the session ID at submission.** `acquireSessionIdResult()` asks the SDK to send its latest data before it hands out the ID, so take the ID when the shopper submits, not ahead of time.
+- **Take the session ID at submission.** `acquireSessionIdResult()` asks the SDK to send its latest data before it hands out the ID, so take the ID when the shopper submits, not ahead of time. An SDK without `flush()` can't do that, and the method only reads the ID with `getSessionId()`.
 - **One session ID, one attempt.** An ID is never reused by a later attempt. When an attempt takes more than one request, such as Stripe's setup-intent request followed by the final form post on Add payment method, they all carry the same ID. After the attempt has used it, the script starts a fresh session with `reset()`, or uses a method that does it.
 - **Reset only after use.** Resetting before the request is sent changes the session that the request is about to report.
 - **Report why there's no ID.** Without an ID, the script sends the reason instead (see [Missing session ID reasons](#missing-session-id-reasons)).
@@ -46,7 +46,26 @@ This reference describes each script under `assets/js/`: when it loads, what it 
 
 `wc-fraud-protection-blackbox-init` and `wc-fraud-protection-pay-for-order` are public handles. The others may change.
 
-The protectors and compatibility layers load the shared scripts with `BlackboxScriptHandler::request_scripts()`, which enqueues them on the payment surface it's called from. A gateway's own script uses `register_scripts_for()` instead: it registers the shared scripts without enqueuing them and makes the gateway's script depend on the init script, so WordPress prints them wherever that script is enqueued. On pages that must not load them, such as the order confirmation page or a post preview, a `print_scripts_array` filter leaves the shared scripts out, and the gateway's script runs without `window.wcFraudProtection`.
+The protectors and compatibility layers load the shared scripts with `BlackboxScriptHandler::request_scripts()`, which enqueues them on the payment surface it's called from. A gateway's own script uses `register_scripts_for()` instead: it registers the shared scripts without enqueuing them and makes the gateway's script depend on the init script, so WordPress prints them wherever that script is enqueued. It returns `false` without changing anything for a handle that isn't registered or was already printed (with a local warning), in the admin, or without a Jetpack blog ID. On pages that must not load them, such as the order confirmation page or a post preview, a `print_scripts_array` filter leaves the shared scripts out, and the gateway's script runs without `window.wcFraudProtection`.
+
+### Caching and optimization plugins
+
+Optimization plugins rewrite, delay and copy script tags. A minifier keys its copy of the SDK on the SDK's URL, which never changes, so the store would keep serving an outdated SDK. Delayed execution holds the scripts until the shopper's first interaction, so they wouldn't be ready when the payment surface needs a session.
+
+So, in requests that register the shared scripts, `BlackboxScriptHandler` adds `add_script_attributes()` to WordPress's `wp_script_attributes` and `wp_inline_script_attributes` filters. It changes only the tags with these IDs: `wc-fraud-protection-blackbox-js`, `wc-fraud-protection-blackbox-init-js` and `wc-fraud-protection-blackbox-init-js-extra` (the inline configuration). By default it adds:
+
+| Attribute | Opts out of |
+|-----------|-------------|
+| `nowprocket` | WP Rocket's Delay JavaScript execution |
+| `data-no-minify="1"` | WP Rocket's Minify JavaScript, which `nowprocket` doesn't cover |
+| `nitro-exclude` | NitroPack |
+
+A site changes the list with the [`woocommerce_fraud_protection_script_attributes`](../api-reference.md#woocommerce_fraud_protection_script_attributes) filter, which receives the attributes and the tag ID:
+
+- Names are lowercased, and an existing attribute with the same name in any case is replaced.
+- `true` adds an attribute without a value, and `false` removes it.
+- `id` and `src` are reserved. Invalid names and values that aren't scalar are skipped.
+- A result that isn't an array falls back to the defaults, with a local warning. A callback that throws also falls back to them, and the warning is forwarded to the platform log.
 
 `BlackboxScriptHandler` localizes `window.wcFraudProtection.config` on the init script:
 
@@ -64,7 +83,7 @@ Sets up `window.wcFraudProtection` on top of the `config` object.
 
 On load:
 
-1. If the SDK isn't on the page, it sets up only methods that hand out no session ID (`acquireSessionIdResult()` resolves to `sdk_unavailable`, `takeSessionId()` to `''`, `takePreparedSessionId()` returns `''`, and `addSessionIdToExtensions()` adds the reason) and stops. **`acquireSessionId()`, `reset()`, `handOverSessionId()` and `onPreparedSessionIdChange()` aren't defined at all** in that case, so check for each method before calling it.
+1. If the SDK isn't on the page, or has no `configure()` or `init()`, it sets up only methods that hand out no session ID (`acquireSessionIdResult()` resolves to `sdk_unavailable`, `takeSessionId()` to `''`, `prepareSessionId()` does nothing, `takePreparedSessionId()` returns `''`, and `addSessionIdToExtensions()` adds the `sdk_unavailable` reason) and stops. **`acquireSessionId()`, `reset()` and `onPreparedSessionIdChange()` aren't defined at all** in that case, so check for each method before calling it.
 2. Otherwise it reads the `wfp_id` identity cookie, or creates it with a random 32-character hexadecimal value. The server-side `SessionIdentityManager` uses the same cookie and format.
 3. It calls `Blackbox.configure()` with the API key and identity, then `Blackbox.init()`, which starts collecting.
 
@@ -72,14 +91,13 @@ Methods:
 
 | Method | Public | Behavior |
 |--------|--------|----------|
-| `acquireSessionIdResult()` | No | Calls `Blackbox.flush({ deadlineMs })`, resolves to `{ sessionId, error }`. Marks the ID as handed out. Never rejects. See [Handing out each ID once](#handing-out-each-id-once). |
+| `acquireSessionIdResult()` | No | Calls `Blackbox.flush({ deadlineMs })`, or, when the SDK has no `flush()`, `Blackbox.getSessionId()` raced against the same deadline. Resolves to `{ sessionId, error }` and marks the ID as handed out. Never rejects. See [Handing out each ID once](#handing-out-each-id-once). |
 | `acquireSessionId()` | Yes | `acquireSessionIdResult()` without the error. The caller must call `reset()` after the attempt. |
 | `takeSessionId()` | Yes | `acquireSessionIdResult()`, then `reset()` when it got an ID. |
 | `reset()` | Yes | Clears the prepared slot, calls `Blackbox.reset()` with a timeout, then prepares a new ID if preparation is on. |
 | `prepareSessionId()` | Yes | Turns on preparation: keeps one session ID ready in a slot. |
 | `takePreparedSessionId()` | Yes | Hands out the prepared ID once, then resets. Returns `''` when none is ready or it's older than 10 minutes. |
 | `addSessionIdToExtensions( extensions )` | Yes | Returns a copy of Store API extension data with the prepared ID, or the reason, under `woocommerce/fraud-protection`. Replaces any ID already there. |
-| `handOverSessionId( sessionId, condition? )` | No | Lets the next acquisition return `sessionId` once more, if `condition()` returns `true` then. A reset cancels it. |
 | `onPreparedSessionIdChange( listener )` | No | Calls `listener` now and on each change of the prepared ID, without taking it. |
 
 ### Handing out each ID once
@@ -87,8 +105,8 @@ Methods:
 The SDK returns the same session ID until it's reset, and a flow can miss a `reset()`. So `acquireSessionIdResult()` never hands out an ID twice:
 
 - `handedOutSessionIds` remembers every ID given to a request.
-- When `flush()` returns an ID that was already handed out, the method starts a new session and flushes again within what's left of the same deadline. If no new ID arrives in time, it resolves to an empty ID with the `reused` reason.
-- The exception is a **hand-over**. When a request's payment is completed by a later request of the same attempt that must send the same ID, the script that sent the first request passes its ID to `handOverSessionId()`. The next acquisition, and only that one, returns the ID again, if the optional condition still returns `true`; otherwise, or when the condition throws, it gets a new ID. `paypal-express.js` uses this for setup-token and vault-order requests.
+- When the SDK returns an ID that was already handed out, the method starts a new session and reads the ID again (with `flush()`, or `getSessionId()` without it) within what's left of the same deadline. If no new ID arrives in time, it resolves to an empty ID with the `reused` reason.
+- No flow is exempt: no acquisition returns an ID that an earlier one handed out. When a later request of an attempt needs an earlier request's decision, the server keeps the decision with a reference that the gateway's server created, such as the PayPal order or the payment method of a Stripe setup intent, through `GatewayRequestVerifier` (see [Compatibility layers](compatibility-layers.md#gateway-api-services)). A request that posts a form still holding an earlier request's ID, such as the final Add payment method post after Stripe's setup-intent request, sends that ID without acquiring it again.
 - `onPreparedSessionIdChange()` is for flows that place the order without the browser, so the ID has to be stored before the shopper pays. The listener follows the prepared ID without taking it, so the session keeps collecting. `kustom-blocks-checkout.js` uses it.
 
 ### The prepared slot
@@ -162,7 +180,7 @@ Kustom's embedded checkout always takes this path: its iframe callback posts the
 
 ## pay-for-order.js and add-payment-method.js
 
-The two scripts are the same apart from the form ID (`#order_review` and `#add_payment_method`). Both forms post normally and end in a page load, so neither resets the session.
+The two scripts share their main path, on different forms (`#order_review` and `#add_payment_method`). Both forms post normally, so neither calls `reset()`. `pay-for-order.js` also handles a payment that ends without leaving the page and submits started with jQuery, described in the next two sections.
 
 1. A `submit` listener in the **capture phase** runs before jQuery and gateway handlers.
 2. If the session ID field isn't there yet, it calls `preventDefault()` and `stopImmediatePropagation()`, so gateway handlers (such as Stripe's tokenization) don't start, and acquires the ID.
@@ -172,6 +190,20 @@ The two scripts are the same apart from the form ID (`#order_review` and `#add_p
 The new task in step 3 is for Firefox, which ignores a `submit` event fired on a form while another `submit` event is being dispatched on it.
 
 Without an ID, the empty field is removed right after the re-submit. A gateway that posts the form natively later still sends the reason field.
+
+Once the field is there, `add-payment-method.js` lets every submit through with it.
+
+### A new attempt on the same page
+
+A Pay for order payment can end without leaving the page: a card declined inline, or a payment window that the shopper closes. The browser can also restore the page from the back-forward cache, with its fields. The ID in the form was already used by the earlier attempt, so `pay-for-order.js` tells the shopper's new attempt from a gateway that completes the current one:
+
+- A submit is the **shopper's** when it's trusted (`isTrusted`) and comes in the same task as a trusted `click` on a submit button of the form (`type` `submit` or `image`, which includes a gateway's own `<button>` without a type), or a trusted Enter `keydown` in an input field. Capture-phase `click` and `keydown` listeners note the action until the end of the task.
+- A shopper's submit is held even when the field is there, and acquires a new ID. Since the old ID was handed out, `acquireSessionIdResult()` starts a new session, or returns `reused`.
+- The old fields stay until the new result arrives, so a gateway that still posts the form for the earlier attempt sends that attempt's ID. Then the script updates the fields in place.
+- A gateway's re-submits keep the ID of the attempt they complete. `dispatchEvent()` and jQuery's `trigger()` aren't trusted, `form.submit()` fires no event, and a click on the Pay button from a script gives a trusted submit but an untrusted click.
+- On `pageshow` with `persisted` (a restore from the back-forward cache), the script removes the session ID and reason fields, and drops a held submit that started before the restore, so it neither posts the restored page nor cancels the next submit.
+
+A submit the browser can't classify, such as jQuery's `trigger()` after an earlier attempt, still posts the used ID. `PayForOrderProtector` catches it on the server, with its list of the IDs that the order's Pay for order submissions already sent (see [Data and storage](data-and-storage.md#order-meta)). Forms that load the script through `SubscriptionsChangePaymentCompat` or `request_pay_for_order_script()` don't have that check.
 
 ### Submits started with jQuery
 
@@ -190,7 +222,7 @@ On Add payment method, Stripe sends `wc_stripe_create_and_confirm_setup_intent` 
 
 - uses `$.ajaxPrefilter` to copy the form's session ID and reason fields into that request;
 - when the request fails, or a later submit isn't Stripe's final form post (for example after a failed 3-D Secure challenge), removes the fields and resets, so the next attempt gets a new ID;
-- after a successful setup, keeps the fields for the final form post, which then reuses the decision through `StripeSetupIntentCompat`.
+- after a successful setup, keeps the fields for the final form post, which can then reuse the decision through `GatewayRequestVerifier` (see [StripeSetupIntentCompat](compatibility-layers.md#stripesetupintentcompat)).
 
 ## woopayments-add-payment-method.js
 
@@ -199,7 +231,7 @@ The WooPayments counterpart of `stripe-add-payment-method.js`. On Add payment me
 - wraps `window.fetch` and copies the form's session ID and reason fields into the `FormData` body of that request; a field the request already has with the form's value counts as sent, and a different value is left alone;
 - when the request fails, or a later submit isn't WooPayments' final form post (it has no `wcpay-setup-intent` field, for example after a failed card authentication), removes the fields and resets, so the next attempt gets a new ID;
 - ends only the latest request's attempt, and removes only the fields that still hold the values it sent, so a request that fails after a newer one was sent (a double submit) leaves the newer attempt's fields;
-- after a successful setup, keeps the fields for the final form post, which then reuses the decision through `WooPaymentsSetupIntentCompat`.
+- after a successful setup, keeps the fields for the final form post, which can then reuse the decision through `GatewayRequestVerifier` (see [WooPaymentsSetupIntentCompat](compatibility-layers.md#woopaymentssetupintentcompat)).
 
 ## express-checkout.js
 
@@ -213,34 +245,33 @@ The extension-data filter always replaces an existing session ID: on the checkou
 
 ## paypal-express.js
 
-Wraps `window.fetch`. For requests to `?wc-ajax=ppc-create-order`, `ppc-create-setup-token` and `ppc-vault-create-order`:
+Wraps `window.fetch`. For requests to `?wc-ajax=ppc-create-order`, `ppc-create-setup-token` and `ppc-vault-create-order` (only those of them that `PayPalScriptCompat` lists in `wcFraudProtectionPayPal.endpoints`, which leaves out the ones that PayPal Payments protects natively):
 
 1. If the previous protected request succeeded, it resets first, so this request gets a new session.
 2. It acquires the session ID and adds it, or the reason, to the JSON body.
-3. After the response, it resets on a failure. Otherwise it marks that the next protected request must reset first, and starts watching for another gateway.
+3. After the response, it resets on a failure, and also when `fetch` rejects, which it passes on. Otherwise it marks that the next protected request must reset first, and starts watching for another gateway.
 
 Any other request goes to the original `fetch` untouched. Errors in the wrapper fall back to the original request.
 
-A response is a confirmed success only when its JSON body has `"success": true`, which PayPal Payments sends for every success. A body with `"success": false`, or a failed response, is a failure. Any other readable body is unknown: it keeps the session like a success, but isn't treated as one below.
+A response is a failure when there's none, when it isn't `ok`, or when its JSON body has `"success": false`. Any other response, including one whose body can't be read, keeps the session.
 
-The rest of the script keeps each session ID to one attempt across PayPal's several requests:
+The checkout that completes a PayPal payment always acquires its own session ID. It reuses a PayPal request's decision through a reference that PayPal's server created, the PayPal order or a free trial's payment token, not through the session ID (see [Compatibility layers](compatibility-layers.md#paypalcompat)). The rest of the script keeps each session ID to one attempt across PayPal's several requests:
 
-- **Hand-over to the checkout.** The checkout that completes a setup-token or vault-order request reuses that request's decision only when it sends the same session ID. So after a confirmed success of one of those two requests, the script passes the ID it sent to `handOverSessionId()`, with a condition that checks that PayPal is still the selected gateway. The check runs when the checkout acquires its ID, because on the classic checkout that happens before the reset below. Create-order requests don't hand over: their records also match on the PayPal order ID.
 - **Another gateway takes over.** After a request that kept its session, the script watches the gateway selection: `change` on `payment_method` and `checkout_place_order` on the classic checkout and Pay for order, and the active payment method in `wc/store/payment` on the Checkout block. When the shopper moves to a gateway whose ID doesn't start with `ppcp-`, for example after closing PayPal, it resets, so that payment gets a new session.
-- **Card fields on the Checkout block.** PayPal's card fields send their request while the Checkout block is processing the order, after the block has acquired its session ID; for a free trial, that's the setup-token request. Such a request sends the session ID from the checkout's extension data instead of acquiring one, doesn't reset first, and doesn't hand its ID over.
+- **Card fields on the Checkout block.** PayPal's card fields send their request while the Checkout block is processing the order, after the block has acquired its session ID; for a free trial, that's the setup-token request. Such a request sends the session ID from the checkout's extension data instead of acquiring one, and doesn't reset first.
 
 ## kustom-blocks-checkout.js
 
 Loaded on the Checkout block when the Kustom gateway is available and doesn't declare `fraud_protection_express_checkout`. Kustom's servers place the order through the Store API after the shopper pays in its iframe, so the block's submit events never run. Kustom (2.24.1 or later) stores the block's extension data in the WooCommerce session and sends it with that request.
 
 - The script calls `prepareSessionId()` and follows the prepared ID through `onPreparedSessionIdChange()`, without taking it, so the session keeps collecting until the order is placed.
-- While Kustom (`kco`) is the selected payment method, it keeps the ID, or `not_ready` when none is ready, in the checkout's extension data under `woocommerce/fraud-protection`. It subscribes to `wc/store/payment`, because the shopper can select Kustom after the ID is ready.
+- While Kustom (`kco`) is the selected payment method, it keeps the ID, or `not_ready` when none is ready, in the checkout's extension data under `woocommerce/fraud-protection`. Without the SDK, `onPreparedSessionIdChange()` is missing, and the script keeps `sdk_unavailable` there instead. It subscribes to `wc/store/payment`, because the shopper can select Kustom after the ID is ready.
 - Another payment method overwrites the data when its own submit runs.
 
 Kustom's servers don't tell the page when they use the ID. `KustomCompat` adds the last ID that a Kustom attempt sent to the Store API cart data, as `kustom_sent_session_id` under `woocommerce/fraud-protection`, and the script calls `reset()` when that ID is the prepared one:
 
 - It subscribes to `wc/store/cart` and checks the cart data on each change. Kustom updates the cart when the shopper changes the address or the shipping option in its iframe, and when the extension data changes.
-- When the shopper comes back to the page from the iframe, it gets the cart with a `GET` request and checks the response. It doesn't write the response to the cart store, and a `GET` doesn't make Kustom update its order. The script knows the shopper was in the iframe when the window lost the focus while Kustom was selected and the document kept it.
+- When the shopper comes back to the page from the iframe, it gets the cart with a `GET` request and checks the response. It doesn't write the response to the cart store, and a `GET` doesn't make Kustom update its order. The script knows the shopper was in the iframe when the window lost the focus while Kustom was selected and the document kept it. If the shopper comes back again while that request is pending, the script gets the cart once more when it ends, because the pending response can be older than the attempt.
 - It starts a new session only once for each used ID, also when the SDK returns the same ID again.
 - Kustom suspends its iframe while it stores the changed extension data, so the shopper pays again with the new ID.
 
@@ -252,9 +283,9 @@ A request that still carries a used ID is covered on the server (see [Compatibil
 |--------|---------|---------|
 | `timeout` | Browser | The SDK didn't answer in time. |
 | `sdk_error` | Browser | The SDK failed or returned no session ID. |
-| `sdk_unavailable` | Browser | The SDK script isn't on the page. |
+| `sdk_unavailable` | Browser | The SDK script isn't on the page, it has no `configure()` or `init()`, or it has neither `flush()` nor `getSessionId()`. |
 | `not_ready` | Browser | The request left before an ID was ready. `KustomCompat` also sends it on, server-side, in place of an ID that an earlier Kustom attempt already sent. |
-| `reused` | Browser | The SDK only had an ID that an earlier attempt already took, and no new one arrived in time. |
+| `reused` | Browser, server | The SDK only had an ID that an earlier attempt already took, and no new one arrived in time. `PayForOrderProtector` also sets it, server-side, when the form posts an ID that an earlier Pay for order submission already sent for the order. |
 | `not_submitted` | Server | The request had neither a session ID field nor a reason, so the plugin's scripts didn't handle it. |
 | `unknown` | Server | The reason field held an unrecognized value, or the session ID field was empty with no reason. |
 
@@ -267,6 +298,9 @@ Each script has a Jest test under `tests/js/`, run with `npm run test:js`. The t
 - the path with a session ID and the path without one, for each reason;
 - a second attempt on the same page, checking that it gets a new ID;
 - double submissions;
-- what happens when another handler or gateway script submits first.
+- what happens when another handler or gateway script submits first;
+- on Pay for order, a payment that ends on the page followed by a new submit by the shopper, a gateway's re-submit, and a restore from the back-forward cache.
+
+JSDOM marks as trusted only the events it fires itself. `pay-for-order.test.js` sets `isTrusted` on the event's implementation object to simulate a shopper's click, and fires `new window.PageTransitionEvent( 'pageshow', { persisted: true } )` for a restore.
 
 JSDOM doesn't reproduce browser quirks such as Firefox's nested `submit` handling. Check those in a real browser.

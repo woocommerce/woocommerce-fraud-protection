@@ -44,7 +44,9 @@ Extend `FraudProtectionUnitTestCase`, which extends WooCommerce's `WC_Unit_Test_
 
 `tearDown()` restores the WooCommerce session and cart, server variables, gateways and logger.
 
-`tests/php/Support/` holds shared fixtures: `FakeNativeGateway` (a gateway that declares features), PayPal Payments stubs, session event fixtures, and test versions of the controller and logger.
+`tests/php/Support/` holds shared fixtures: `FakeNativeGateway` (a gateway that declares features), PayPal Payments stubs, session event fixtures, `FailingRuleQuery` (makes one of the rules store's read queries fail at the database while a callback runs, and lets every other query through), and test versions of the controller and logger. `tests/php/stubs/` holds stubs of other plugins' classes and of WP-CLI's `Formatter`, which records the items the CLI commands display in `Formatter::$calls`.
+
+WP-CLI isn't loaded in PHPUnit. The tests under `tests/php/src/Internal/FraudProtectionPlugin/CLI/` replace the `WP_CLI` static methods that the commands call through `LegacyProxy` with `register_legacy_proxy_static_mocks()`, from WooCommerce's test framework, and model `WP_CLI::error()` exiting by throwing.
 
 ### Mocking the service
 
@@ -81,7 +83,7 @@ The PHP version scenario and the stubs it loads must stay parseable on PHP 7.4, 
 
 ## Example integration tests
 
-`tests/php/examples/` and `tests/js/example-gateway-express.test.js` run the plugins under `examples/` against the plugin. They prove that the public API works the way the [integration guide](../integration-guide.md) says. When the public API changes, keep the examples and these tests working.
+`tests/php/examples/` and `tests/js/example-gateway-*.test.js` run the plugins under `examples/` against the plugin. `npm run build:examples` packages each example as an installable ZIP in the repository root. They prove that the public API works the way the [integration guide](../integration-guide.md) says. When the public API changes, keep the examples and these tests working.
 
 ## Continuous integration
 
@@ -94,14 +96,15 @@ The PHP version scenario and the stubs it loads must stay parseable on PHP 7.4, 
 | `coverage.yml` | Coverage reports |
 | `qit.yml` | WooCommerce QIT activation and security tests |
 | `release.yml` | Release build, QIT, and publication |
-| `ai-code-review.yml` | Automated AI review on pull requests |
+| `test-the-build.yml` | Builds the release ZIP for each pull request, with the version stamped `{version}-dev_PR-{number}_commit-{sha}` (the first seven characters of the commit SHA), and comments two WordPress Playground links: one with sample data, one empty (see the [README](../../README.md#pull-request-previews)). Forks get only the run summary. |
+| `version-check.yml` | Fails a pull request that changes the plugin version in `package.json`, `package-lock.json`, the plugin header or `WC_FRAUD_PROTECTION_VERSION`. Release branches (`release/*`) are exempt. |
 
 ## What to test
 
 For each change, ask what would break for a shopper, a merchant, or an extension, and test that:
 
 - **Enforcement paths first.** A block must stop the flow with the right mechanism and message, and an allow must let it continue.
-- **Fail open.** Make each dependency fail (service error, thrown filter, missing session, missing Jetpack) and check that the failure itself doesn't block the attempt and is logged. That isn't always an allow: without a session ID, verification still runs and its decision applies, and a matching merchant rule applies whatever failed.
+- **Fail open.** Make each dependency fail (service error, thrown filter, failed database read, missing session, missing Jetpack) and check that the failure itself doesn't block the attempt and is logged. That isn't always an allow: without a session ID, verification still runs and its decision applies, and a matching merchant rule applies whatever failed.
 - **Hook wiring.** Calling a callback directly doesn't prove it's attached to the right hook with the right priority. Go through the real flow, or at least assert the registration.
 - **Invariants where they're enforced.** A "blocks don't follow the shopper" test belongs at the protector level, across two attempts, not on a stateless helper.
 - **Every contract value.** All enum cases, both decisions, each missing-session reason.
@@ -113,11 +116,13 @@ For each change, ask what would break for a shopper, a merchant, or an extension
 Unit tests can't reproduce browser timing, real gateways, or real service answers. Before handoff, test the flows your change touches in the local store from the [README](../../README.md#local-dev-site-wp-env):
 
 - **Classic and block checkout**, with the dummy gateway and, for gateway changes, the real gateway in test mode.
-- **Pay for order and Add payment method.**
+- **Pay for order and Add payment method.** On Pay for order, also a payment that ends on the page (a jQuery `submit` handler on `#order_review` that calls `preventDefault()` and `unblock()` simulates one) followed by a new attempt, and going back and forward to restore the page from the back-forward cache.
 - **Express buttons** on product and cart pages.
 - **Without the SDK**: block `blackbox-api.wp.com` in the browser's developer tools and check that payments go through, with the right reason in the log.
 - **A second attempt** on the same page after a failure, checking the session ID in the request changes.
 - **Firefox** for form submission changes.
+
+A pull request's Playground links are a quick check of the settings pages, custom rules and fail-open behavior; a Playground site can't reach the service.
 
 The plugin's log (WooCommerce > Status > Logs, source `woo-fraud-protection`) shows each verification with its source and session ID. On a store connected to the live service, follow the README's live-testing steps and use test data only.
 

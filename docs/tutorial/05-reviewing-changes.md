@@ -55,8 +55,9 @@ Techniques that pay off:
 
 - **Use real gateways in test mode.** Stripe test mode, WooPayments dev mode and the PayPal sandbox exercise intents, 3-D Secure and redirects that a dummy gateway skips.
 - **Change things mid-attempt.** Swap the card after the first request, change the cart, switch from PayPal to an express button, click twice.
-- **Break the dependencies.** Block `blackbox-api.wp.com` in the browser, disconnect Jetpack, return errors from [`pre_http_request`](https://developer.wordpress.org/reference/hooks/pre_http_request/), make [`dbDelta`](https://developer.wordpress.org/reference/functions/dbdelta/) fail.
+- **Break the dependencies.** Block `blackbox-api.wp.com` in the browser, disconnect Jetpack, return errors from [`pre_http_request`](https://developer.wordpress.org/reference/hooks/pre_http_request/), make [`dbDelta`](https://developer.wordpress.org/reference/functions/dbdelta/) fail, rename a table so its queries fail.
 - **Delay the gateway.** Many gateways intercept the submission, do async work, and submit again seconds later. Code that assumes the form posts right away breaks there.
+- **Keep the shopper on the page.** Simulate a gateway that shows the result inline: add a jQuery `submit` handler that calls `preventDefault()` and `unblock()`, then pay again. Also go back and forward to restore the page from the back-forward cache.
 - **Use another checkout.** Try the classic checkout, the block checkout, a custom template, Pay for order, Add payment method, and express buttons on product and cart pages.
 
 ## Case studies
@@ -68,6 +69,12 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - **The change:** The PayPal compatibility layer remembered that an attempt's session had been verified at PayPal's create-order request, so the final checkout could skip verification.
 - **The problem:** It stored "verified" whatever the verdict was. A shopper blocked at create-order could complete the purchase through PayPal's other flow, which creates the PayPal order on the server without the create-order request, and skip the final verification.
 - **What catches it:** Knowing that PayPal Payments has several completion paths, and the rule that a reuse record stores the *decision* and is bound to the PayPal order that was scored.
+
+### An earlier block answered by a kept allow ([#188](https://github.com/woocommerce/woocommerce-fraud-protection/pull/188))
+
+- **The change:** PayPal's decision reuse answered the skip filter from its record.
+- **The problem:** It answered over whatever an earlier `woocommerce_fraud_protection_skip_session_verify` callback had returned. When that callback had supplied a block for the same attempt and the record held an allow, the submission went through.
+- **What catches it:** The skip filter is a chain, and a later callback must not turn an earlier block into an allow. The fix kept an earlier `Block` and still used up the record. Since the PayPal decisions moved to `GatewayRequestVerifier`, an earlier callback's value always stands.
 
 ### A card swapped after the verified step ([#187](https://github.com/woocommerce/woocommerce-fraud-protection/pull/187))
 
@@ -86,6 +93,12 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - **The change:** The Stripe payment-data resolver read the setup intent posted with the request to find the card.
 - **The problem:** The resolver runs in two requests: the setup-intent AJAX call and the final form post. In the AJAX call, a `wc-stripe-setup-intent` field from an *earlier* intent could be present, while Stripe processed the new card in `wc-stripe-payment-method`. The older card was scored, and the new one was saved on its allow.
 - **What catches it:** Asking, for each field, which request makes it authoritative. The fix reads the setup intent only on the final form.
+
+### Reused because no difference was found ([#190](https://github.com/woocommerce/woocommerce-fraud-protection/pull/190))
+
+- **The change:** The Stripe and WooPayments setup-intent layers supplied a kept allow to the Add payment method form post unless the posted setup intent held another payment method.
+- **The problem:** "Not proven different" isn't "proven the same". When the form posted no setup intent, or reading it from the provider failed, the check found no mismatch and reused the allow, although nothing confirmed that the card being saved was the one verified.
+- **What catches it:** Reuse needs positive evidence. The layers now keep the decision through `GatewayRequestVerifier` with the verified payment method as the reference, and their reference readers return it only after reading the posted setup intent from the provider. Any failure returns no reference, and the form post is verified.
 
 ### A cleanup ran before the gateway submitted ([#180](https://github.com/woocommerce/woocommerce-fraud-protection/pull/180))
 
@@ -115,13 +128,13 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 
 - **The change:** `acquireSessionIdResult()` stopped returning an ID it had already handed out, so a flow that missed a `reset()` couldn't send a used ID again.
 - **The problem:** Some attempts *need* the same ID twice. The checkout that completes a PayPal setup-token or vault-order request reuses that request's decision only when it sends the same ID; with the change, it got a new ID and verified the same attempt again. The review found a second case: on the Checkout block, PayPal's card fields create the setup token for a free trial *after* the checkout has acquired its ID, so the setup-token request got a new one.
-- **What catches it:** List every request of the attempt, in the order the browser sends them, before tightening single use. The fix hands a successful request's ID over to the next acquisition only, and lets a PayPal request sent while the block is processing reuse the checkout's ID. Test free trials and saved PayPal accounts, not only one-off payments.
+- **What catches it:** List every request of the attempt, in the order the browser sends them, before tightening single use. The fix hands a successful request's ID over to the next acquisition only, and lets a PayPal request sent while the block is processing reuse the checkout's ID. Test free trials and saved PayPal accounts, not only one-off payments. Later, [#217](https://github.com/woocommerce/woocommerce-fraud-protection/pull/217) removed the hand-over: PayPal decisions are now reused through the PayPal order or a free trial's payment token, so the checkout gets its own session ID.
 
 ### A hand-over taken by the wrong payment ([#195](https://github.com/woocommerce/woocommerce-fraud-protection/pull/195))
 
 - **The change:** After a successful setup-token or vault-order request, `paypal-express.js` handed its session ID over to the next acquisition, and reset the session when the shopper moved to another gateway.
 - **The problem:** On the classic checkout, `shortcode-checkout.js` binds its `checkout_place_order` handler when it loads, and `paypal-express.js` binds its gateway watcher only after a PayPal request. So a checkout placed with another gateway acquired its ID, and took the hand-over, before the reset ran. Separately, any readable response without `"success": false`, such as `{}`, counted as a success and handed its ID over.
-- **What catches it:** Handler order follows binding order, and binding order follows script and request timing. Check the condition when the ID is used, not when it was handed over. Treat only an explicit success as one.
+- **What catches it:** Handler order follows binding order, and binding order follows script and request timing. Check the condition when the ID is used, not when it was handed over. Treat only an explicit success as one. (The hand-over no longer exists; see the case above.)
 
 ### Submits that fired no submit event ([#196](https://github.com/woocommerce/woocommerce-fraud-protection/pull/196))
 
@@ -153,6 +166,66 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - **The problem:** After a blocked Kustom payment, the shopper could switch to Cash on delivery without reloading the page. That submission sent the same session ID, because the browser had never been told to reset it.
 - **What catches it:** When the browser isn't told about an attempt, the server has to enforce single use for every payment method on the page, not only the one that used the ID. The fix sends any Checkout block request that carries a Kustom attempt's ID on with `not_ready`. A later change tells the browser as well: the Store API cart data carries the used ID, and the script starts a new session when it sees it, so the next attempt is verified with a session.
 
+### A refresh that wrote to the cart ([#200](https://github.com/woocommerce/woocommerce-fraud-protection/pull/200))
+
+- **The change:** To learn that Kustom had used its session ID, `kustom-blocks-checkout.js` refreshed the cart through `extensionCartUpdate` each time the shopper came back from Kustom's iframe.
+- **The problem:** That's a Store API write (`POST cart/extensions`), and Kustom updates or fetches its order through its API on every one. A shopper who only clicked back on the page triggered calls to Kustom. The guard added against parallel refreshes also dropped a return that came during a pending request, and that pending response could be older than the attempt, so the used ID stayed prepared.
+- **What catches it:** Store API writes run other extensions' hooks. To read state, use a `GET` request and don't write the response to the store. A guard against parallel requests must queue a later one that can see newer state, not drop it.
+
+### A payment that stayed on the page ([#205](https://github.com/woocommerce/woocommerce-fraud-protection/pull/205))
+
+- **The change:** `pay-for-order.js` added the session ID on the first submit and let every later submit through with it, because the Pay for order form posts normally and a payment ends with a page load.
+- **The problem:** Some payments end on the same page: a card declined inline, or a payment window the shopper closes. The browser can also restore the page from the back-forward cache with its fields. The shopper's next try sent the ID already used by the earlier attempt. The first version of the fix counted any trusted click in the form as the shopper's, so a gateway that clicked the Pay button from a script right after the shopper clicked a field would have started a new attempt in the middle of its own.
+- **What catches it:** Don't assume a form post leaves the page. Tell the shopper's new attempt from a gateway completing the current one with evidence a script can't fake: a trusted submit in the same task as a trusted click on a submit button, or Enter in an input field. Drop the fields on `pageshow` with `persisted`. For submits the browser can't classify, such as jQuery's `trigger()`, the server keeps a bounded list of the IDs it already verified for the order.
+
+### A used-ID check that hid the ID from the skip filter ([#205](https://github.com/woocommerce/woocommerce-fraud-protection/pull/205))
+
+- **The change:** `PayForOrderProtector` treated a submitted session ID as used when it matched the session ID stored on the order.
+- **The problem:** Other flows write that order meta. An extension can verify the attempt in its own request with the order ID, then supply that decision through `woocommerce_fraud_protection_skip_session_verify` when the form posts the same ID. The protector sent an empty ID instead, so the filter missed its decision and the attempt was verified again.
+- **What catches it:** Single-use bookkeeping must read a record that only the checking code writes. A value written by several flows means "the latest verification", not "this protector already used it". The fix checks only the protector's own list of the IDs that earlier Pay for order submissions sent, in `_wc_fraud_protection_pay_for_order_used_session_ids`.
+
+### A side write that rode on WooCommerce's save ([#205](https://github.com/woocommerce/woocommerce-fraud-protection/pull/205))
+
+- **The change:** The list of used IDs was written through the order passed to `woocommerce_before_pay_action`.
+- **The problem:** WooCommerce saves that order before it processes the payment, so a failed meta write stayed pending on it and was retried by that save. Writing through a second `wc_get_order()` wasn't enough: with the WooCommerce order tables, both instances come from the orders cache and can share their metadata entries, so an update changed the hook's order too.
+- **What catches it:** Know what WooCommerce does with the object a hook passes after your callback returns. Write side records through a fresh instance that reads its metadata again (`read_meta_data( true )`), so a failure can't leak into the core save. Test with the order tables on.
+
+### A callback that could stop the payment it watched ([#215](https://github.com/woocommerce/woocommerce-fraud-protection/pull/215))
+
+- **The change:** For PayPal's Pay Now orders, `PayPalCompat` stores the session ID of the create-order verification on the order from `woocommerce_paypal_payments_woocommerce_order_created_from_cart`.
+- **The problem:** PayPal Payments takes the payment right after that action. The callback read the WooCommerce session and the order's payment method outside any `try`, so an exception there would have stopped the payment of an order that already existed, instead of only leaving it without a stored session ID.
+- **What catches it:** Know what the other plugin does right after your hook. A callback on a hook that runs just before a payment must never throw: wrap all of it, log, and let the payment go on. Failing open applies to the gateway's flow too, not only to the decision.
+
+### A cart hash taken after the cart could change ([#215](https://github.com/woocommerce/woocommerce-fraud-protection/pull/215))
+
+- **The change:** `GatewayRequestVerifier` keeps a hash of the cart items with each kept decision, so a submission whose items changed is verified again.
+- **The problem:** The hash was taken when the gateway called `reuse_decision_for()`, not when the request was verified. For PayPal, that call comes when PayPal Payments reports the order it created, after other code could change the items. The record could then describe a cart that was never verified.
+- **What catches it:** Capture the evidence at the moment of the decision, and carry it to where the record is written. Ask what can run between the verification and the write.
+
+### Two records where one used to decide ([#215](https://github.com/woocommerce/woocommerce-fraud-protection/pull/215))
+
+- **The change:** The PayPal order decisions moved to `GatewayRequestVerifier`, while setup-token decisions stayed in their own record for a later pull request.
+- **The problem:** The old single record meant that each PayPal verification replaced the decision of the one before. After the split, a create-order verification left an earlier setup-token decision in place, so an old setup-token `Block` could still stop the checkout of a later, allowed PayPal order, and the other way round.
+- **What catches it:** When a refactor splits one record into several, write down what the single record guaranteed for free (here, "the latest PayPal verification decides the attempt") and keep it across all of them. Each PayPal verification now discards the kept PayPal decision.
+
+### A declaration that split verification from reuse ([#215](https://github.com/woocommerce/woocommerce-fraud-protection/pull/215))
+
+- **The change:** The PayPal reference reader was registered with the `fraud_protection_checkout` feature, so it stood aside when the submission's gateway or the main PayPal gateway declared it.
+- **The problem:** `PayPalCompat` verifies PayPal's requests unless the *main* gateway declares the feature. When only another PayPal gateway, such as `ppcp-credit-card-gateway`, declared it, the request was still verified, but the checkout didn't reuse the decision, so the attempt was verified twice. An earlier fix had solved this for the old record, and the move brought it back.
+- **What catches it:** The code that keeps a decision and the code that reuses it must stand aside on exactly the same condition. When you replace a component, read its history: earlier fixes are requirements the new code must keep.
+
+### A free-trial decision reused through another gateway ([#217](https://github.com/woocommerce/woocommerce-fraud-protection/pull/217))
+
+- **The change:** The PayPal layer kept the decision of a free trial's setup-token request with the payment token that PayPal Payments exchanged the setup token for, and the checkout reused the decision when that payment token was in the WooCommerce session.
+- **The problem:** PayPal Payments completes a free trial with that token only through specific gateways. A shopper could stage a card that got an `Allow`, then complete the same free trial through the main PayPal gateway with a saved PayPal account, and the checkout would reuse the card's `Allow` for a payment method that was never verified.
+- **What catches it:** A reference proves the attempt only if the gateway really uses it to complete *this* submission. Read the gateway's own selection logic and follow it in the reader. Where the plugin's check is stricter than the gateway's, the result is an extra verification, never a skipped one.
+
+### A kept decision left for a second checkout ([#217](https://github.com/woocommerce/woocommerce-fraud-protection/pull/217))
+
+- **The change:** Free-trial setup-token decisions moved to `GatewayRequestVerifier`.
+- **The problem:** When an earlier `woocommerce_fraud_protection_skip_session_verify` callback had already decided the checkout, `GatewayRequestVerifier` returned early and left the kept decision in place, so a later checkout of the same free trial could still reuse it. The old record had been used up in that case.
+- **What catches it:** Single use means the decision is used up by the submission that carries its reference, whether or not that submission applies it. Check every early return between matching a record and deleting it.
+
 ### A non-actionable decision leaked out ([#69](https://github.com/woocommerce/woocommerce-fraud-protection/pull/69))
 
 - **The change:** A refactor removed the step that turned non-actionable decisions into `Allow`.
@@ -171,6 +244,12 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - **The problem:** This was intended, but the docs still described the filter as the way to recover from any block, and extensions couldn't observe rule decisions at all.
 - **What catches it:** Separating per-attempt automated verdicts from persistent merchant configuration. The fix added the `woocommerce_fraud_protection_rule_applied` action and renamed the filter to `woocommerce_fraud_protection_automated_decision`.
 
+### A reused decision skipped the merchant's rules ([#188](https://github.com/woocommerce/woocommerce-fraud-protection/pull/188))
+
+- **The change:** A submission that completes an attempt reused the decision of the gateway's earlier request through `woocommerce_fraud_protection_skip_session_verify`, and `SessionVerifier` returned it as it was.
+- **The problem:** The earlier request can run before the attempt's final details exist. A payment request sent from the cart is verified before the shopper enters a billing email, so a block rule on that email never saw it, and the checkout went through on the reused allow. The first version of the fix recorded the rule's row with the session ID the browser sent with the final request, which nothing tied to the verification that produced the decision.
+- **What catches it:** Merchant rules are persistent configuration, evaluated on every attempt, not part of the per-attempt verdict. Check them against the request that completes the attempt, and record only a session ID that came from the service's response. The one exception, a tender a cashier records in WooCommerce POS, opts out explicitly with `$apply_merchant_rules = false`, because no shopper is involved.
+
 ### An exemption tied to the wrong evidence ([#185](https://github.com/woocommerce/woocommerce-fraud-protection/pull/185))
 
 - **The change:** Skipping verification for cash payments in WooCommerce POS only when the order was created in the POS.
@@ -183,11 +262,35 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - **The problem:** A failed `ALTER TABLE` was still stamped as the new schema version, so every later insert failed with "Unknown column". The error was also lost, because the next query clears [`$wpdb->last_error`](https://developer.wordpress.org/reference/classes/wpdb/).
 - **What catches it:** `dbDelta()` doesn't reliably report failures. Verify the resulting columns and indexes before stamping the version, and capture errors immediately (or from `$EZSQL_ERROR`).
 
+### A failed read that looked like no rules ([#206](https://github.com/woocommerce/woocommerce-fraud-protection/pull/206))
+
+- **The change:** The new `payment-attempts` WP-CLI commands ([#202](https://github.com/woocommerce/woocommerce-fraud-protection/pull/202)) showed and filtered attempts by the merchant rules that target them, through the same ruleset read that checkout uses.
+- **The problem:** [`$wpdb->get_results()`](https://developer.wordpress.org/reference/classes/wpdb/get_results/) returns an empty array when its query fails. `RuleStore::get_active_rules()` took that as "no rules" and cached it for five minutes. The lists showed attempts without their rules, and checkout read the same cache: on a store with a persistent object cache, one failed query switched every allow and block rule off for up to five minutes.
+- **What catches it:** An empty result doesn't prove an empty table. Check `$wpdb->last_error`, and never cache a failure. The fix went where the failure was turned into data: `get_active_rules()` now throws, checkout still fails open through `RuleEvaluator`, the next attempt reads the rules again, and the lists report an error.
+
+### An exact match that wasn't exact ([#209](https://github.com/woocommerce/woocommerce-fraud-protection/pull/209))
+
+- **The change:** `wp wc fraud-protection payment-attempts delete <email>` deleted every attempt recorded with an email address, after asking "Delete N payment attempts?".
+- **The problem:** The first version compared emails with SQL `=`, which follows the column's collation. Common collations ignore accents, so `jose@example.com` also matched `josé@example.com`, and the command would have deleted another shopper's attempts behind a confirmation that showed only a count. The existing "with/without rules" filter compared IPv6 addresses as text, too: MySQL writes `2001:db8:1:2:3:4::5` where PHP writes `2001:db8:1:2:3:4:0:5`, so an attempt could show a rule and still be filtered as having none.
+- **What catches it:** SQL comparisons follow the database's rules, not PHP's. When a query must match what the PHP normalizer matches, compare bytes against the normalized value (`CAST(email AS BINARY)`) and compare IP addresses packed (`INET6_ATON()` on both sides). One set of expressions now serves the filters and `delete`, so `list --email` previews exactly what `delete` removes.
+
 ### A store-wide fatal from a container call ([#62](https://github.com/woocommerce/woocommerce-fraud-protection/pull/62))
 
 - **The change:** Resolving the controller from [`wc_get_container()`](https://woocommerce.github.io/code-reference/namespaces/default.html#function_wc_get_container).
 - **The problem:** Before WooCommerce 9.5, the container only resolved registered classes. On an older WooCommerce, the whole store would fatal, and as a must-use plugin, the `WC requires at least` header wouldn't stop it from loading.
 - **What catches it:** Knowing when WooCommerce APIs appeared, and that must-use plugins bypass header checks. The fix raised the minimum and added a runtime version guard.
+
+### A cached copy of the SDK that never updated ([#214](https://github.com/woocommerce/woocommerce-fraud-protection/pull/214))
+
+- **The change:** `BlackboxScriptHandler` enqueued the SDK from its fixed URL like any other script.
+- **The problem:** WP Rocket's Minify JavaScript saves a copy of external scripts, keyed on the URL, and never refreshes it. The SDK's URL never changes, so stores kept serving the build they first downloaded, and stores on NitroPack showed the same pattern. Delay JavaScript execution held the scripts until the shopper's first interaction, so they weren't ready when the payment surface needed a session.
+- **What catches it:** Optimization plugins rewrite, delay and copy script tags. A script whose URL never changes but whose content does must opt out of them. The fix adds each plugin's documented opt-out attribute to the shared tags, including the inline configuration, and the `woocommerce_fraud_protection_script_attributes` filter covers other plugins.
+
+### A deprecated class removed as cleanup ([#188](https://github.com/woocommerce/woocommerce-fraud-protection/pull/188))
+
+- **The change:** Removing `LearningModeContext`, which was deprecated in 0.2.2, when the learning-mode filter stopped running.
+- **The problem:** It was public from 0.2.0 and had shipped in every release up to 0.3.3. Code that still referenced it would fail with a class-not-found error after an update.
+- **What catches it:** Released public API stays compatible, deprecated parts included. The class stays, and the API reference says why.
 
 ## Reviewer questions by area
 
@@ -206,7 +309,9 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - Is each session ID used for exactly one attempt?
 - After a failed or blocked step, are the fields cleared and the session reset? After a successful intermediate step, is the ID kept for the final post?
 - Is single-use bookkeeping on the lowest-level path every caller uses (`acquireSessionIdResult()`)?
-- When a later request of the same attempt must send the same ID, is the ID handed over to that request only, and only while the attempt still continues?
+- Does a later request of the same attempt need the earlier request's decision? Is the reuse bound to a reference that the gateway's server created, rather than to a shared session ID?
+- Can the payment end without leaving the page, or the page come back from the back-forward cache? Does the shopper's next submit get a new ID, while a gateway's re-submit keeps it?
+- Does a "used" check read a record that only its own code writes?
 - When the browser isn't told that an ID was used, what enforces single use, and is the ID recorded as used only once the use really happened?
 - What happens when the shopper switches between flows that share the prepared slot?
 - Does request tracking handle `global: false`, `FormData` and `URLSearchParams`, and handlers that let the submission through before yours?
@@ -221,13 +326,17 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - Is a synthetic allow distinguishable from a real one in records and logs?
 - Does a reuse record store the decision, bound to evidence, used once?
 - Does an error after a block exists keep the block?
-- Do merchant rules keep precedence, and can extensions observe the outcome?
+- Do merchant rules keep precedence, also over supplied and reused decisions, and can extensions observe the outcome?
+- When a record moves to a shared mechanism, do its replacement, single-use and stand-aside rules all still hold? Does every early return between matching a record and deleting it use the record up?
 
 ### Evidence
 
 - What keys the reuse record: session ID, user, order, card, intent, cart? Is it bounded?
 - Is each fact (IP, email, card) derived once and used everywhere, in the same normalized form in PHP and SQL?
 - Could a value from an earlier attempt, or a value the browser sends, be used to skip verification?
+- Does reuse require positive proof, or only the absence of a mismatch?
+- Does the reference reader follow the gateway's own logic for which instrument completes the submission?
+- Is the evidence captured when the decision is made, or later, after other code could change it?
 
 ### Checkout flow and hook timing
 
@@ -248,6 +357,8 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - Must this file stay parseable on old PHP for the kill switch?
 - Can a static facade be reached before the container has called `init()`?
 - Does [`WC()->session->set()`](https://woocommerce.github.io/code-reference/classes/WC-Session.html#method_set) run only when the value changes? Each call marks the session dirty and causes a database write.
+- Does a write go through an object that WooCommerce saves after your hook? With the order tables, can two loads of an order share meta entries?
+- Can a callback on a hook that runs just before another plugin charges the card throw?
 
 ### Database and caching
 
@@ -258,6 +369,8 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - Can an object-cache refill race a write? Is there a TTL?
 - Do concurrent duplicates raise the same exception on create and update?
 - Do new tables with emails or IP addresses need privacy erasers and exporters?
+- Can a failed query look like an empty result? Is the failure cached?
+- Does an SQL comparison on a text column depend on a case- or accent-insensitive collation where the code needs PHP's exact match?
 
 ### Public API
 
@@ -285,6 +398,7 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - Are public literals, such as `config.sessionIdField`, pinned?
 - Are options and hooks restored? Use [`pre_option_*`](https://developer.wordpress.org/reference/hooks/pre_option_option/) filters to simulate a missing option.
 - Do test names match their assertions?
+- Would a fail-open produce the value you expect? Expect a `Block` to prove a decision was kept. Can the code under test swallow your assertion in a fail-open `catch`?
 
 ### Admin UI
 
@@ -299,3 +413,6 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 - Is this the smallest change that does the job?
 - Does it add compatibility code for a third-party extension that someone will have to keep up to date?
 - Does it rely on a contract the dependency already provides, rather than adding duplicate timers or fallbacks?
+- Do caching or optimization plugins rewrite, delay or copy the script?
+- Does a Store API write trigger another extension's API calls?
+- Does a destructive WP-CLI command confirm, honor `--yes`, let the operator preview what it deletes, and exit with an error on partial failure? Is it behind the same gate as its admin page?

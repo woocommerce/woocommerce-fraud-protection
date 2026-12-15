@@ -16,7 +16,7 @@ The [glossary](tutorial/glossary.md) defines the terms used throughout.
 
 ## I'm integrating an extension
 
-- [Integration guide](integration-guide.md): which native integration your gateway or extension needs, and how to build it.
+- [Integration guide](integration-guide.md): what Fraud Protection does, which native integration your gateway or extension needs, and how to build it.
 - [Public API reference](api-reference.md): every public class, hook, browser method, script handle and request field.
 - [Example integrations](../examples/README.md): two working plugins that the test suite runs.
 

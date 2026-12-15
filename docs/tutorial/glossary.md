@@ -78,27 +78,37 @@ Terms used across the documentation, grouped by area. Each entry links to where 
 |------|---------|
 | **Blackbox** | The fraud-detection service the plugin uses. Its browser SDK collects telemetry; its API returns decisions. |
 | **SDK** | The service's browser script, `v.js`, loaded with the handle `wc-fraud-protection-blackbox`. |
+| **Shared scripts** | The SDK and `blackbox-init.js` (handles `wc-fraud-protection-blackbox` and `wc-fraud-protection-blackbox-init`), which every payment surface loads before its own script. A gateway's own script can depend on them through `BlackboxScriptHandler::register_scripts_for()`. See [Browser scripts](../internals/browser-scripts.md#script-handles-and-dependencies). |
+| **Browser API (`window.wcFraudProtection`)** | The object that `blackbox-init.js` sets up. A payment surface calls `takeSessionId()` for the session ID of one attempt, or `prepareSessionId()`, then `takePreparedSessionId()` or `addSessionIdToExtensions()`, when it must add the ID synchronously. See the [API reference](../api-reference.md#windowwcfraudprotection). |
 | **Session (fraud-detection)** | The service's description of one browser, identified by a session ID. Different from the WooCommerce session. |
 | **Session ID** | The identifier of a fraud-detection session. Used for one payment attempt. See [chapter 3](03-fraud-protection.md#one-session-id-per-attempt). |
-| **Prepared session ID** | A session ID that the browser keeps ready for code that must add it synchronously, such as an express button's request builder. See [Browser scripts](../internals/browser-scripts.md#the-prepared-slot). |
-| **Hand-over** | Letting the next request of the same attempt send a session ID that an earlier request already sent, so the checkout can reuse that request's decision. See [Browser scripts](../internals/browser-scripts.md#handing-out-each-id-once). |
+| **Missing session ID reason** | What a request carries instead of a session ID when it has none, sent with the verification: `timeout`, `sdk_error`, `sdk_unavailable`, `not_ready` or `reused` from the browser, or `not_submitted` or `unknown` set by the server. See [Browser scripts](../internals/browser-scripts.md#missing-session-id-reasons). |
+| **Prepared session ID** | A session ID that the browser keeps ready, after `prepareSessionId()`, for code that must add it synchronously, such as an express button's request builder. `takePreparedSessionId()` and `addSessionIdToExtensions()` hand it out. See [Browser scripts](../internals/browser-scripts.md#the-prepared-slot). |
+| **Hand-over** | A former browser mechanism that let the next request of the same attempt send a session ID that an earlier PayPal request already sent, so the checkout could reuse that request's decision. Removed in [#217](https://github.com/woocommerce/woocommerce-fraud-protection/pull/217): PayPal decisions are now reused through a reference. [Chapter 5](05-reviewing-changes.md#a-hand-over-taken-by-the-wrong-payment-195) tells its story. |
 | **Identity (`wfp_id`)** | A first-party cookie with a random identity value, lasting for the browser session. The SDK receives it when it's configured. |
 | **Payment attempt** | One try at paying or saving a payment method. It can span several requests. |
-| **Payment surface** | A page where an attempt can start: checkout, cart, product page, Pay for order, Add payment method. |
+| **Payment surface** | A page where an attempt can start: checkout, cart, product page, Pay for order, Add payment method, and WooCommerce Subscriptions' change payment method form. |
+| **Submission** | The WooCommerce request that completes an attempt on a standard flow: the checkout or Pay for order submission, or the post of the Add payment method or change payment method form. |
 | **Verification** | The server-side call that sends a session ID and context to the service and gets a decision. |
 | **Source** | The string naming the flow that asked for a verification, such as `blocks_checkout`. |
 | **Decision** | A `FraudDecision`. `Allow` and `Block` are actionable; anything else is treated as `Allow`. |
 | **Fail open** | Allowing the attempt when something goes wrong, so a broken check never stops a legitimate payment. |
 | **Protector** | A plugin class that verifies one WooCommerce flow and enforces the decision. |
-| **Compatibility layer** | A plugin class that does the same for one gateway's or extension's own flow. |
-| **Native integration** | A gateway or extension that protects its own flows with the public API and declares it, so the matching compatibility layer stands aside. |
-| **Feature (`FraudProtectionFeature`)** | A string a gateway declares in [`$supports`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#property_supports), such as `fraud_protection_checkout`. |
-| **Integration (`FraudProtectionIntegration`)** | A string another extension registers under its plugin slug, from the `woocommerce_fraud_protection_register_native_integrations` action, such as `change_payment_method`. |
-| **Supplied decision** | A decision returned through `woocommerce_fraud_protection_skip_session_verify`, which skips the service call. |
-| **Decision reuse** | Applying the decision of a gateway's earlier request to the submission that completes the same attempt. |
-| **Reference** | A value the gateway's server created in a verified request, used to recognize the submission that completes it. |
-| **Automatic protection** | The merchant setting that enforces the service's block decisions. |
-| **Merchant rule** | A merchant's allow or block rule for an email or IP address. Takes priority over the service. |
-| **Attempts log** | The sessions table and the checkout attempts list built from it. |
+| **Compatibility layer** | A plugin class that does the same for one gateway's or extension's own flow. It stands aside when the gateway or extension declares the matching native integration. See [chapter 4](04-gateway-specific-flows.md#the-compatibility-layers). |
+| **Native integration** | A gateway or extension that protects its own flows with the public API and declares it, so the matching compatibility layer stands aside. `wp wc fraud-protection native-integrations list` lists the declarations. See [chapter 4](04-gateway-specific-flows.md#native-integrations) and the [integration guide](../integration-guide.md). |
+| **Feature (`FraudProtectionFeature`)** | A string a gateway declares in [`$supports`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#property_supports), such as `fraud_protection_checkout`. See the [API reference](../api-reference.md#fraudprotectionfeature). |
+| **Integration (`FraudProtectionIntegration`)** | A string another extension registers under its plugin slug with `NativeIntegrationRegistry`, from the `woocommerce_fraud_protection_register_native_integrations` action, such as `change_payment_method`. |
+| **`GatewayPaymentData`** | The public service that runs a gateway's payment data resolver for that gateway's attempts only. The plugin's payment-data layers for Stripe, WooPayments, PayPal Payments and Square register their resolvers with it too. See the [API reference](../api-reference.md#gatewaypaymentdata). |
+| **Payment data resolver** | A callback that describes the payment instrument of an attempt as a `PaymentMethodData`, such as the card's brand and last four digits. See [chapter 4](04-gateway-specific-flows.md#payment-data-resolvers). |
+| **`GatewayRequestVerifier`** | The public service that verifies a gateway's own requests, such as creating an order at the provider, and keeps their decisions for reuse. The plugin's PayPal Payments, Stripe and WooPayments layers use it too. See the [API reference](../api-reference.md#gatewayrequestverifier). |
+| **Gateway ID pattern** | A gateway ID that ends with `*`, such as `ppcp-*`, which matches every gateway whose ID starts with the text before it. Resolvers and reference readers can be registered for one. See the [API reference](../api-reference.md#gateway-id-patterns). |
+| **Supplied decision** | A decision returned through `woocommerce_fraud_protection_skip_session_verify`, which skips the service call. Decision reuse supplies its decisions this way. A merchant rule that matches the request still replaces it, unless it was created with `$apply_merchant_rules` set to `false`. |
+| **Decision reuse** | Applying the decision of a gateway's earlier request to the submission that completes the same attempt, once, through `GatewayRequestVerifier`. The cart items must not have changed since the request was verified. |
+| **Reference** | A value the gateway's server created in a verified request, such as the ID of the PayPal order, used to recognize the submission that completes it. |
+| **Kept decision** | A decision that `GatewayRequestVerifier` keeps in the WooCommerce session with a reference, for the submission that completes the attempt. Each gateway, or gateway ID pattern, has one at a time: a new one replaces it. |
+| **Reference reader** | A callback registered with `GatewayRequestVerifier::register_reference_reader()` that reads the reference a submission carries. |
+| **Automatic blocking (automatic protection)** | The merchant setting that enforces the service's block decisions. It's on by default. The admin calls it *Automatic blocking*; the code, its option and its WP-CLI command call it automatic protection. |
+| **Merchant rule** | A merchant's allow or block rule for an email or IP address. Takes priority over the service's decision and over supplied decisions. The admin and WP-CLI call them *custom rules*. |
+| **Attempts log** | The sessions table and the list built from it, which the admin calls *Payment activity* and the `wp wc fraud-protection payment-attempts` commands read. |
 | **Trigger** | What decided a recorded attempt: `blackbox`, `verify_error`, `request_rejected`, `allow_rule` or `block_rule`. |
-| **Platform log forwarding** | Sending a sanitized copy of a log entry to the PHP error log for central monitoring. |
+| **Platform log forwarding** | Sending a sanitized copy of a log entry to the PHP error log for central monitoring. See [Admin and operations](../internals/admin-and-operations.md#forwarding-to-the-platform-log). |
