@@ -132,7 +132,7 @@ Details that matter:
 
 - Preparation uses the SDK's `getSessionId()`, not `flush()`: ahead of the payment attempt there's nothing new to send.
 - The slot never accepts an ID in `handedOutSessionIds`, so it never prepares an ID that a request already used.
-- An expired slot waits for the shopper's next activity (pointer, key, touch, focus, blur, visibility change) before starting a new session. So does an empty slot that `takePreparedSessionId()` finds, unless a preparation is already under way: then that preparation fills it. A page left open doesn't keep creating sessions.
+- An expired slot waits for the shopper's next activity (pointer, key, touch, focus, blur, visibility change) before starting a new session. So does an empty slot that `takePreparedSessionId()` finds, unless a preparation is already under way. Then nothing waits for activity: the slot gets that preparation's ID if it succeeds. If the preparation fails, or returns an ID that was already handed out, the slot stays empty until the next `takePreparedSessionId()` call, which then waits for activity, or the next `reset()`. A page left open doesn't keep creating sessions.
 - `takePreparedSessionId()` can find an ID older than 10 minutes before the expiry timer has run, for example when the browser delayed the timer in a background tab. It doesn't hand that ID out, and it resets right away, without waiting for activity.
 - A preparation that fails is retried a few times. After the last retry, the slot stays empty and nothing waits for activity: only a `takePreparedSessionId()` call, which then waits for activity, or a `reset()` starts preparing again. `kustom-blocks-checkout.js` follows the slot with `onPreparedSessionIdChange()` and never takes from it, so for Kustom the slot stays empty until the next `reset()`. `window` `blur` is in the list because a click inside a cross-origin express-button iframe reaches the page only as a blur.
 - A counter (`preparation`) discards results from a preparation that a later `reset()` replaced.
@@ -182,7 +182,7 @@ Kustom's embedded checkout always takes this path: its iframe callback posts the
 
 ## pay-for-order.js and add-payment-method.js
 
-The two scripts share their main path, on different forms (`#order_review` and `#add_payment_method`). Both forms post normally, so neither calls `reset()`. `pay-for-order.js` also handles a payment that ends without leaving the page and submits started with jQuery, described in the next two sections.
+The two scripts share their main path, on different forms (`#order_review` and `#add_payment_method`). Neither calls `reset()`: a form post leaves the page. On Add payment method, a gateway that stops the post in the browser leaves the fields in the form, and the next submit sends that ID. Stripe and WooPayments send the ID in a setup request before the post, so their own scripts reset when that request fails (see below). `pay-for-order.js` also handles a payment that ends without leaving the page and submits started with jQuery, described in the next two sections.
 
 1. A `submit` listener in the **capture phase** runs before jQuery and gateway handlers.
 2. If the session ID field isn't there yet, it calls `preventDefault()` and `stopImmediatePropagation()`, so gateway handlers (such as Stripe's tokenization) don't start, and acquires the ID.
