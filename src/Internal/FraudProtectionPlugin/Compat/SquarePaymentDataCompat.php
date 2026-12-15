@@ -7,7 +7,7 @@ declare( strict_types=1 );
 
 namespace Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat;
 
-use Automattic\WooCommerce\FraudProtection\FraudProtectionFeature;
+use Automattic\WooCommerce\FraudProtection\GatewayPaymentData;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentInstrumentData;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMethodData;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMode;
@@ -17,14 +17,16 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Resolves Square payment data into structured PaymentMethodData.
  *
- * Extracts card details directly from the checkout payment field keys sent by the
- * Square gateway (no API call needed). Stands aside once the gateway declares
- * `fraud_protection_payment_data`.
+ * Registers through {@see GatewayPaymentData} as the Square plugin itself would, for the card
+ * gateway and the Cash App Pay gateway, and extracts card details directly from the checkout
+ * payment field keys sent by the Square gateway (no API call needed). GatewayPaymentData stands
+ * it aside once Square registers its own resolver, or the attempt's gateway or the card gateway
+ * declares `fraud_protection_payment_data`.
  */
 class SquarePaymentDataCompat {
 
 	/**
-	 * Main Square gateway ID.
+	 * Main Square gateway ID, the card gateway, whose declaration covers the whole family.
 	 *
 	 * @var string
 	 */
@@ -38,21 +40,21 @@ class SquarePaymentDataCompat {
 	private const CASH_APP_PAY_GATEWAY_ID = 'square_cash_app_pay';
 
 	/**
-	 * Native gateway support lookup.
+	 * Gateway payment data service.
 	 *
-	 * @var GatewayNativeSupport
+	 * @var GatewayPaymentData
 	 */
-	private GatewayNativeSupport $native_support;
+	private GatewayPaymentData $gateway_payment_data;
 
 	/**
 	 * Initialize with dependencies.
 	 *
 	 * @internal
 	 *
-	 * @param GatewayNativeSupport $native_support Native gateway support lookup.
+	 * @param GatewayPaymentData $gateway_payment_data Gateway payment data service.
 	 */
-	final public function init( GatewayNativeSupport $native_support ): void {
-		$this->native_support = $native_support;
+	final public function init( GatewayPaymentData $gateway_payment_data ): void {
+		$this->gateway_payment_data = $gateway_payment_data;
 	}
 
 	/**
@@ -66,34 +68,27 @@ class SquarePaymentDataCompat {
 	);
 
 	/**
-	 * Register the filter callback.
+	 * Register the resolver for the Square gateways.
 	 *
 	 * @return void
 	 */
 	public function register(): void {
-		add_filter( 'woocommerce_fraud_protection_resolved_payment_data', array( $this, 'resolve' ), 10, 2 );
+		foreach ( array( self::MAIN_GATEWAY_ID, self::CASH_APP_PAY_GATEWAY_ID ) as $gateway_id ) {
+			$this->gateway_payment_data->register_compatibility_resolver( $gateway_id, array( $this, 'resolve' ), self::MAIN_GATEWAY_ID );
+		}
 	}
 
 	/**
-	 * Resolve Square payment data.
+	 * Resolve the payment data of an attempt paid with a Square gateway.
 	 *
 	 * @internal
 	 *
-	 * @param PaymentMethodData $resolved               Previously resolved data.
 	 * @param array             $checkout_payment_fields Flat key-value map of checkout payment fields.
-	 * @return PaymentMethodData Resolved data, or pass-through.
+	 * @param PaymentMethodData $resolved                Previously resolved data.
+	 * @return PaymentMethodData Resolved data.
 	 */
-	public function resolve( PaymentMethodData $resolved, array $checkout_payment_fields ): PaymentMethodData {
-		$gateway = $resolved->get_gateway();
-
-		if ( self::MAIN_GATEWAY_ID !== $gateway && self::CASH_APP_PAY_GATEWAY_ID !== $gateway ) {
-			return $resolved;
-		}
-
-		if ( $this->native_support->declared( FraudProtectionFeature::PAYMENT_DATA, $gateway, self::MAIN_GATEWAY_ID ) ) {
-			return $resolved;
-		}
-
+	public function resolve( array $checkout_payment_fields, PaymentMethodData $resolved ): PaymentMethodData {
+		$gateway             = $resolved->get_gateway();
 		$transaction_mode    = $this->resolve_transaction_mode();
 		$merchant_identifier = $this->resolve_merchant_identifier();
 

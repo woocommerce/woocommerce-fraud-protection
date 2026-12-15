@@ -1,6 +1,6 @@
 # Fraud Protection public API reference
 
-This is the reference for every public part of WooCommerce Fraud Protection: the PHP classes, the hooks, the browser API and script handles, and the request fields the plugin reads. To find out which of these your extension needs, start with the [integration guide](integration-guide.md); it also holds the examples for the common integration tasks, which this reference links to instead of repeating.
+This is the reference for every public part of WooCommerce Fraud Protection: the PHP classes, the hooks, the browser API and script handles, and the request fields the plugin reads. To find out which of these your extension needs, start with the [integration guide](integration-guide.md); it also holds the examples for the common integration tasks, which this reference links to instead of repeating. Its [glossary](integration-guide.md#glossary) defines the terms both documents use, such as session ID, payment attempt and verification.
 
 ## Contents
 
@@ -34,6 +34,7 @@ This is the reference for every public part of WooCommerce Fraud Protection: the
     - [woocommerce_fraud_protection_register_native_integrations](#woocommerce_fraud_protection_register_native_integrations)
     - [woocommerce_fraud_protection_automated_decision](#woocommerce_fraud_protection_automated_decision)
     - [woocommerce_fraud_protection_rule_applied](#woocommerce_fraud_protection_rule_applied)
+    - [woocommerce_fraud_protection_script_attributes](#woocommerce_fraud_protection_script_attributes)
     - [woocommerce_payment_gateway_supports](#woocommerce_payment_gateway_supports)
 - [Browser API](#browser-api)
     - [window.wcFraudProtection](#windowwcfraudprotection)
@@ -49,7 +50,7 @@ The public API consists of:
 - the hooks listed under [Hooks](#hooks);
 - the `window.wcFraudProtection` methods and `config.sessionIdField`, the script handles, and the request fields listed under [Browser API](#browser-api).
 
-Released public API stays compatible across plugin versions. Everything in `src/Internal/` (`Automattic\WooCommerce\Internal`) is for the plugin's exclusive use and can change in any release, as can the entries of `window.wcFraudProtection.config` other than `sessionIdField`.
+Released public API stays compatible across plugin versions. Deprecated parts stay available too: the `LearningModeContext` class, deprecated since 0.2.2 when the learning-mode filter stopped running, is kept only so that code that still references it keeps working. Everything in `src/Internal/` (`Automattic\WooCommerce\Internal`) is for the plugin's exclusive use and can change in any release, as can the entries of `window.wcFraudProtection.config` other than `sessionIdField`.
 
 Fraud Protection is optional for the extensions that integrate with it. Guard each use with `class_exists()`, and use the literal feature and integration strings rather than the plugin's constants in code that must run without it.
 
@@ -91,7 +92,7 @@ public function verify_session( mixed $session_id, string $source, int $order_id
 | `$order_id` | The order the attempt belongs to, or `0` when no order exists yet. With an order, the plugin stores the verification's session ID on it. |
 | `$request_data` | `payment_method`: the gateway ID. `payment_data`: a flat map of the gateway-specific fields, passed to `woocommerce_fraud_protection_resolved_payment_data` callbacks. The whole array is also passed to `woocommerce_fraud_protection_skip_session_verify` callbacks; `ClassicFormRequestData::build_request_data()` adds `billing_address` and `shipping_address` for classic forms. |
 
-The method returns `FraudDecision::Allow` or `FraudDecision::Block` and never throws: any error during verification returns `FraudDecision::Allow`. A decision supplied through `woocommerce_fraud_protection_skip_session_verify` is returned without verifying. Merchant rules, the `woocommerce_fraud_protection_automated_decision` filter and the automatic-protection setting are already applied to the returned decision.
+The method returns `FraudDecision::Allow` or `FraudDecision::Block` and never throws: any error during verification returns `FraudDecision::Allow`. A decision supplied through `woocommerce_fraud_protection_skip_session_verify` is returned without verifying, unless a merchant rule matches the current request; the rule's action is then returned instead. Merchant rules, the `woocommerce_fraud_protection_automated_decision` filter and the automatic-protection setting are already applied to the returned decision.
 
 The plugin's own verifications pass these sources, which `woocommerce_fraud_protection_skip_session_verify` callbacks can match:
 
@@ -114,7 +115,7 @@ The session ID that the last `verify_session()` call resolved and stored, or an 
 
 ### GatewayRequestVerifier
 
-Verifies a request that a payment gateway handles itself, such as a create-order or setup-intent call, and reuses its decision for the WooCommerce submission that completes the same attempt, so the attempt is scored once. It wraps `SessionVerifier` and the `woocommerce_fraud_protection_skip_session_verify` filter, and keeps the decision record for you. Since 0.3.2.
+Verifies a request that a payment gateway handles itself, such as a create-order or setup-intent call, and reuses its decision for the WooCommerce submission that completes the same attempt, so the attempt is verified once. It wraps `SessionVerifier` and the `woocommerce_fraud_protection_skip_session_verify` filter, and keeps the decision record for you. Since 0.4.0.
 
 #### verify_request()
 
@@ -138,13 +139,13 @@ Returns a [`VerifiedRequest`](#verifiedrequest). Like `verify_session()`, it nev
 public function register_reference_reader( string $gateway_id, callable $reference_reader ): void
 ```
 
-Call it once while your plugin loads. Before the plugin verifies a later submission paid with a gateway that `$gateway_id` matches, such as a checkout, Pay for order or payment-method submission, it calls `$reference_reader( array $payment_data, array $request_data, string $source )`. Return the reference the submission carries, or an empty string. The submission reuses the decision kept with `VerifiedRequest::reuse_decision_for()` instead of being verified when:
+Call it once while your plugin loads. Before the plugin verifies a later submission paid with a gateway that `$gateway_id` matches, such as a checkout, Pay for order or payment-method submission, it calls `$reference_reader( array $payment_data, array $request_data, string $source, string $kept_source )`. `$source` is the submission's source, and `$kept_source` is the source of the request whose decision is kept. Return the reference the submission carries, or an empty string, for example when the kept request is not one that this kind of submission completes. The submission reuses the decision kept with `VerifiedRequest::reuse_decision_for()` instead of being verified when:
 
 - the reference matches the one passed to `reuse_decision_for()` for a gateway that `$gateway_id` matches;
-- the cart items and quantities have not changed since `reuse_decision_for()` was called (a changed total alone does not count);
+- the cart items and quantities have not changed since the request was verified (a changed total alone does not count);
 - the submission's source differs from the source of the request that produced the decision.
 
-A decision is reused at most once. A reader that throws, or returns anything but a matching string, leads to a normal verification. A later call with the same `$gateway_id` replaces the reader.
+A decision is reused at most once. Merchant rules are still checked against the submission that reuses it: a rule that matches the submission replaces the reused decision, as for any [supplied decision](#woocommerce_fraud_protection_skip_session_verify). A reader that throws, or returns anything but a matching string, leads to a normal verification. A later call with the same `$gateway_id` replaces the reader.
 
 `$gateway_id` is a gateway ID or a [gateway ID pattern](#gateway-id-patterns). The gateways that one pattern matches share one reusable decision, so a request verified for one of them can be completed by a submission with another.
 
@@ -159,9 +160,27 @@ wc_get_container()->get( GatewayRequestVerifier::class )->register_reference_rea
 
 The [integration guide](integration-guide.md#3-verify-the-request-and-reuse-its-decision) shows the full flow.
 
+#### store_session_id_on_order()
+
+```php
+public function store_session_id_on_order( string $gateway_id, string $reference, \WC_Order $order ): bool
+```
+
+For an order that your plugin creates from the cart and pays itself, without a checkout, Pay for order or payment-method submission, such as an order placed directly from a payment button. When `$reference` matches the one passed to the last `reuse_decision_for()` call for a gateway that `$gateway_id` matches, the session ID of that verification is stored on `$order`, as it is for an order whose submission reuses the decision. Returns `true` when the reference matched the kept decision and its session ID was written to the order's metadata.
+
+It doesn't apply the decision: stop the request on a Block when you verify it. Merchant rules are not checked again against the order. The decision stays kept, so a submission that completes the same attempt later, such as the Pay for order submission of that order, can still reuse it. It never throws.
+
+#### move_kept_decision()
+
+```php
+public function move_kept_decision( string $gateway_id, string $reference, string $new_reference ): bool
+```
+
+For a request whose reference your server exchanges for another one before the submission that completes the attempt, such as a setup token that your provider exchanges for a payment token. When `$reference` matches the one passed to the last `reuse_decision_for()` call for a gateway that `$gateway_id` matches, the decision is kept with `$new_reference` instead, and only a submission whose reader returns `$new_reference` reuses it. The decision keeps the source and the cart items of the request that was verified. Returns `true` when the decision is now kept with `$new_reference`. It never throws.
+
 ### GatewayPaymentData
 
-Provides the details of the payment method that a gateway's attempts use, which WooCommerce doesn't hold: the payment method type, such as card or bank debit; the card brand, last four digits and expiry date; the wallet; the results of the CVC and address checks; the transaction mode; and the merchant account. It wraps the `woocommerce_fraud_protection_resolved_payment_data` filter, so the gateway's code runs only for its own attempts and cannot break other gateways' data. Since 0.3.2.
+Provides the details of the payment method that a gateway's attempts use, which WooCommerce doesn't hold: the payment method type, such as card or bank debit; the card brand, last four digits and expiry date; the wallet; the results of the CVC and address checks; the transaction mode; and the merchant account. It wraps the `woocommerce_fraud_protection_resolved_payment_data` filter, so the gateway's code runs only for its own attempts and cannot break other gateways' data. Since 0.4.0.
 
 #### register_resolver()
 
@@ -200,7 +219,7 @@ Loads the shared browser scripts on a payment surface.
 public function request_scripts(): bool
 ```
 
-Enqueues the Blackbox SDK and the `wc-fraud-protection-blackbox-init` script, which sets up `window.wcFraudProtection`. Call it from the hook that renders your payment surface, and enqueue your own script with `wc-fraud-protection-blackbox-init` as a dependency only when it returns `true`. For a script you register anyway, [`register_scripts_for()`](#register_scripts_for) is simpler. Calling it again in the same request returns `true` without enqueuing anything twice.
+Enqueues the [Blackbox SDK](integration-guide.md#blackbox-sdk) and the `wc-fraud-protection-blackbox-init` script, which sets up `window.wcFraudProtection`. Call it from the hook that renders your payment surface, and enqueue your own script with `wc-fraud-protection-blackbox-init` as a dependency only when it returns `true`. For a script you register anyway, [`register_scripts_for()`](#register_scripts_for) is simpler. Calling it again in the same request returns `true` without enqueuing anything twice.
 
 It returns `false` when the store has no Jetpack blog ID, and in requests that do not render a payment surface: admin pages, REST requests, post previews by an editor, the Customizer preview and the order-received page.
 
@@ -210,9 +229,9 @@ It returns `false` when the store has no Jetpack blog ID, and in requests that d
 public function register_scripts_for( string $handle ): bool
 ```
 
-Registers the Blackbox SDK and the `wc-fraud-protection-blackbox-init` script without enqueuing them, and adds `wc-fraud-protection-blackbox-init` to the dependencies of your script `$handle`. WordPress then prints the shared scripts only on the pages where `$handle` is enqueued, before it, so `window.wcFraudProtection` is set up before your script runs. Call it right after you register your script, wherever you register it; it also works for a script that is already enqueued and not yet printed. Pass only a script that you enqueue on your payment surfaces, since the shared scripts load on every page where it is enqueued.
+Registers the Blackbox SDK and the `wc-fraud-protection-blackbox-init` script without enqueuing them, and adds `wc-fraud-protection-blackbox-init` to the dependencies of your script `$handle`. WordPress then prints the [shared scripts](integration-guide.md#shared-scripts) only on the pages where `$handle` is enqueued, before it, so `window.wcFraudProtection` is set up before your script runs. Call it right after you register your script, wherever you register it; it also works for a script that is already enqueued and not yet printed. Pass only a script that you enqueue on your payment surfaces, since the shared scripts load on every page where it is enqueued.
 
-It returns `false` and changes nothing when the store has no Jetpack blog ID, and on admin pages. It also returns `false`, logging a warning, when `$handle` is not registered or was already printed. On the other pages that do not render a payment surface, listed under `request_scripts()`, the shared scripts are left out when the scripts are printed, and your script prints without them. Calling it again adds no second dependency. The [integration guide](integration-guide.md#1-load-the-browser-scripts) shows the call. Since 0.3.2.
+It returns `false` and changes nothing when the store has no Jetpack blog ID, and on admin pages. It also returns `false`, logging a warning, when `$handle` is not registered or was already printed. On the other pages that do not render a payment surface, listed under `request_scripts()`, the shared scripts are left out when the scripts are printed, and your script prints without them. Calling it again adds no second dependency. The [integration guide](integration-guide.md#1-load-the-browser-scripts) shows the call. Since 0.4.0.
 
 #### request_pay_for_order_script()
 
@@ -220,7 +239,7 @@ It returns `false` and changes nothing when the store has no Jetpack blog ID, an
 public function request_pay_for_order_script(): bool
 ```
 
-Calls `request_scripts()` and also enqueues `wc-fraud-protection-pay-for-order`. That script holds the submission of the page's `#order_review` form until it has added the session ID as a hidden `SESSION_ID_FIELD` field. Read it on the server with `ClassicFormRequestData`. Returns `false`, enqueuing nothing, when `request_scripts()` does. Since 0.3.2.
+Calls `request_scripts()` and also enqueues `wc-fraud-protection-pay-for-order`. That script holds the submission of the page's `#order_review` form until it has added the session ID as a hidden `SESSION_ID_FIELD` field. Read it on the server with `ClassicFormRequestData`. Returns `false`, enqueuing nothing, when `request_scripts()` does. Since 0.4.0.
 
 ### FraudProtectionReporter
 
@@ -271,7 +290,7 @@ wc_get_container()->get( FraudProtectionReporter::class )->report(
 
 ### ClassicFormRequestData
 
-Reads a classic (non-Store API) form submission for `SessionVerifier::verify_session()`. It is stateless: create it with `new`. Check the nonce before calling it. Since 0.3.2.
+Reads a classic (non-Store API) form submission for `SessionVerifier::verify_session()`. It is stateless: create it with `new`. Check the nonce before calling it. Since 0.4.0.
 
 | Method | Description |
 |--------|-------------|
@@ -317,7 +336,7 @@ Converts a session ID value from an untrusted source into the form `verify_sessi
 
 ### FraudProtectionFeature
 
-The feature strings a payment gateway adds to its `$supports` array to declare a native integration. Declare a feature only when your gateway implements all of it. Use the literal strings in your gateway; the constants are for code that runs with the plugin. Since 0.3.2.
+The feature strings a payment gateway adds to its `$supports` array to declare a native integration. Declare a feature only when your gateway implements all of it. Use the literal strings in your gateway; the constants are for code that runs with the plugin. Since 0.4.0.
 
 | Constant | String | The gateway commits to |
 |----------|--------|------------------------|
@@ -331,7 +350,7 @@ A plugin that registers one gateway instance per payment method declares the fea
 
 ### FraudProtectionIntegration
 
-The integration strings an extension that is not a payment gateway declares under its own plugin slug, with [`NativeIntegrationRegistry::register()`](#nativeintegrationregistry). Since 0.3.2.
+The integration strings an extension that is not a payment gateway declares under its own plugin slug, with [`NativeIntegrationRegistry::register()`](#nativeintegrationregistry). Since 0.4.0.
 
 | Constant | String | The extension commits to |
 |----------|--------|--------------------------|
@@ -340,7 +359,7 @@ The integration strings an extension that is not a payment gateway declares unde
 
 ### NativeIntegrationRegistry
 
-Collects the integrations that extensions other than payment gateways declare. The plugin passes an instance to the [`woocommerce_fraud_protection_register_native_integrations`](#woocommerce_fraud_protection_register_native_integrations) action; don't create one yourself. Since 0.3.2.
+Collects the integrations that extensions other than payment gateways declare. The plugin passes an instance to the [`woocommerce_fraud_protection_register_native_integrations`](#woocommerce_fraud_protection_register_native_integrations) action; don't create one yourself. Since 0.4.0.
 
 ```php
 public function register( string $extension, string $integration ): void
@@ -355,14 +374,14 @@ Declares that the extension with the plugin slug `$extension` implements `$integ
 An earlier decision that a [`woocommerce_fraud_protection_skip_session_verify`](#woocommerce_fraud_protection_skip_session_verify) callback returns. Since 0.1.9.
 
 ```php
-new SuppliedDecision( FraudDecision $decision, ?string $session_id_for_order = null )
+new SuppliedDecision( FraudDecision $decision, ?string $session_id_for_order = null, bool $apply_merchant_rules = true )
 ```
 
-`$decision` is the decision the earlier verification returned; only `FraudDecision::Allow` and `FraudDecision::Block` are applied. `$session_id_for_order` is the session ID that verification resolved (`SessionVerifier::last_verified_session_id()`), which the plugin stores on the order being verified, or `null` when it has none. Never use a session ID submitted by the browser. Both properties are public and read-only.
+`$decision` is the decision the earlier verification returned; only `FraudDecision::Allow` and `FraudDecision::Block` are applied. `$session_id_for_order` is the session ID that verification resolved (`SessionVerifier::last_verified_session_id()`), which the plugin stores on the order being verified, or `null` when it has none. Never use a session ID submitted by the browser. `$apply_merchant_rules` (since 0.4.0) lets a merchant rule that matches the current request replace the decision; pass `false` only when no shopper is involved, such as a payment that authenticated staff record at a point-of-sale till. All properties are public and read-only.
 
 ### VerifiedRequest
 
-The result of `GatewayRequestVerifier::verify_request()`. Since 0.3.2.
+The result of `GatewayRequestVerifier::verify_request()`. Since 0.4.0.
 
 | Method | Description |
 |--------|-------------|
@@ -518,13 +537,13 @@ apply_filters( 'woocommerce_fraud_protection_skip_session_verify', SuppliedDecis
 | `$request_data` | The `$request_data` of the `verify_session()` call. |
 | `$session_id` | The normalized session ID submitted with the request being verified. |
 
-Return a [`SuppliedDecision`](#supplieddecision) to skip verification; the decision is enforced as if the verification had returned it. Return the incoming value when you have nothing to supply. A later callback can replace your result. Any other value, a `SuppliedDecision` whose decision is not in `FraudDecision::ACTIONABLE`, or a callback that throws, verifies normally.
+Return a [`SuppliedDecision`](#supplieddecision) to skip verification; the decision is enforced as if the verification had returned it. Merchant rules still apply: the earlier verification may have run before the attempt's final details, such as the billing email, existed, so a rule that matches the current request replaces the supplied decision (since 0.4.0), unless the `SuppliedDecision` was created with `$apply_merchant_rules` set to `false`. Return the incoming value when you have nothing to supply. A later callback can replace your result. Any other value, a `SuppliedDecision` whose decision is not in `FraudDecision::ACTIONABLE`, or a callback that throws, verifies normally.
 
 Supply a decision only to the attempt that received it: key your record by evidence your server produced in the earlier request, and use it once. [`GatewayRequestVerifier`](#gatewayrequestverifier) does this for a gateway's own requests; use the filter directly only for flows it does not cover. Since 0.1.0; returns a `SuppliedDecision` since 0.1.9.
 
 ### woocommerce_fraud_protection_register_native_integrations
 
-Action. Lets extensions that are not payment gateways declare native integrations. Since 0.3.2.
+Action. Lets extensions that are not payment gateways declare native integrations. Since 0.4.0.
 
 ```php
 do_action( 'woocommerce_fraud_protection_register_native_integrations', NativeIntegrationRegistry $registry );
@@ -560,13 +579,13 @@ add_filter(
 
 ### woocommerce_fraud_protection_rule_applied
 
-Action. Fires when a merchant rule decided a verification, superseding the automated decision. Since 0.1.6.
+Action. Fires when a merchant rule decided a verification, superseding the automated decision or a decision supplied through `woocommerce_fraud_protection_skip_session_verify`. Since 0.1.6; fires for supplied decisions since 0.4.0.
 
 ```php
 do_action( 'woocommerce_fraud_protection_rule_applied', int $rule_id, FraudDecision $applied_decision, FraudDecision $received_decision, array $session_data );
 ```
 
-`$applied_decision` is the rule's action, which is enforced; `$received_decision` is the automated decision it replaced; `$session_data` has the same shape as in `woocommerce_fraud_protection_automated_decision`. A callback that throws is logged and does not change the decision.
+`$applied_decision` is the rule's action, which is enforced; `$received_decision` is the automated or supplied decision it replaced; `$session_data` has the same shape as in `woocommerce_fraud_protection_automated_decision`. A callback that throws is logged and does not change the decision.
 
 ```php
 add_action(
@@ -578,6 +597,33 @@ add_action(
 	},
 	10,
 	2
+);
+```
+
+### woocommerce_fraud_protection_script_attributes
+
+Filter. Sets the attributes on the tags of the [shared scripts](integration-guide.md#shared-scripts), for example to exclude them from the script optimization of a caching or performance plugin. Since 0.4.0.
+
+```php
+apply_filters( 'woocommerce_fraud_protection_script_attributes', array $added_attributes, string $tag_id );
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `$added_attributes` | The attributes to add, keyed by name. By default, `nowprocket` and `data-no-minify="1"` exclude the scripts from WP Rocket's delayed execution and minification, and `nitro-exclude` excludes them from NitroPack's optimization. |
+| `$tag_id` | The `id` of the script tag: `wc-fraud-protection-blackbox-js` for the Blackbox SDK, `wc-fraud-protection-blackbox-init-js` for the init script, or `wc-fraud-protection-blackbox-init-js-extra` for the inline configuration that the init script reads. |
+
+Return an array of attribute names and scalar values. The returned attributes replace the ones the tag already has, such as a `type` that WordPress or another plugin set, whatever the letter case of the existing name. Names are case-insensitive in the returned array too: when it spells a name in more than one way, the last entry wins. A `true` value sets the attribute without a value, and `false` removes it. Remove a default attribute from the array to stop adding it. `id` and `src` cannot be set, and entries whose name is not a valid attribute name or whose value is not scalar are skipped. Any other value, or a callback that throws, adds the default attributes.
+
+Do not let an optimization plugin combine, minify, defer or delay the shared scripts, and do not set a `type` that stops them from running: a copy can serve an outdated Blackbox SDK, and a delayed or disabled script can leave a payment request without a session ID. Such a request is still verified, with less data.
+
+```php
+add_filter(
+	'woocommerce_fraud_protection_script_attributes',
+	function ( $added_attributes ) {
+		$added_attributes['data-cfasync'] = 'false';
+		return $added_attributes;
+	}
 );
 ```
 
@@ -607,12 +653,12 @@ On pages where the shared scripts loaded, through `BlackboxScriptHandler::reques
 
 | Member | Description |
 |--------|-------------|
-| `takeSessionId(): Promise<string>` | Sends the shopper's latest session data, then resolves to a session ID for one payment attempt, or to an empty string when no session ID is available, including without the SDK; it never rejects. Call it when the payment attempt starts, not ahead of time, so the session includes the shopper's activity up to that point. This is a network request: it resolves when the send completes, or after at most 3 seconds. Where that delay matters, use `prepareSessionId()` and `takePreparedSessionId()`, which don't wait. After handing out an ID, it starts a fresh session for the next attempt, so no `reset()` call is needed. Use it for code that can wait for a promise. Since 0.3.2. |
-| `acquireSessionId(): Promise<string>` | Sends the shopper's latest session data, then resolves to a session ID, or to an empty string when no session ID is available. A slow or failed send still resolves to the session ID when one exists. Each session ID is returned at most once: when the only one available was already returned, a fresh session is started, and the result is an empty string if it does not arrive in time. The one exception is the plugin's PayPal Payments integration: after a successful PayPal setup-token or vault-order request, the next call returns that request's ID once more, for the checkout that completes it, unless the shopper has selected another payment method by then. Call it when the payment attempt starts, not ahead of time, so the session includes the shopper's activity up to that point. It resolves within a few seconds. Call `reset()` after the attempt that used it. |
+| `takeSessionId(): Promise<string>` | Sends the shopper's latest session data, then resolves to a session ID for one payment attempt, or to an empty string when no session ID is available, including without the SDK; it never rejects. Call it when the payment attempt starts, not ahead of time, so the session includes the shopper's activity up to that point. This is a network request: it resolves when the send completes, or after at most 3 seconds. Where that delay matters, use `prepareSessionId()` and `takePreparedSessionId()`, which don't wait. After handing out an ID, it starts a fresh session for the next attempt, so no `reset()` call is needed. Use it for code that can wait for a promise. Since 0.4.0. |
+| `acquireSessionId(): Promise<string>` | Sends the shopper's latest session data, then resolves to a session ID, or to an empty string when no session ID is available. A slow or failed send still resolves to the session ID when one exists. Each session ID is returned at most once: when the only one available was already returned, a fresh session is started, and the result is an empty string if it does not arrive in time. Call it when the payment attempt starts, not ahead of time, so the session includes the shopper's activity up to that point. It resolves within a few seconds. Call `reset()` after the attempt that used it. |
 | `reset(): void` | Starts a fresh session for the next payment attempt. Call it after each attempt that used `acquireSessionId()`. |
 | `prepareSessionId(): void` | For code that must add the session ID synchronously: call it once when the payment surface is set up, and a session ID is kept ready for `takePreparedSessionId()`. A prepared ID that gets too old is replaced on the shopper's next activity. Calling it again does nothing. |
 | `takePreparedSessionId(): string` | Hands out the prepared session ID for one payment attempt, or an empty string when none is ready. It returns immediately: it hands out the ID that `prepareSessionId()` fetched in the background, and starts the next session without blocking. The same ID is never returned twice, and a fresh session starts for the next attempt, so no `reset()` call is needed. Call it for each payment attempt; never keep an ID for a later one. |
-| `addSessionIdToExtensions( extensions: object ): object` | For a Store API request whose extension data is built synchronously, such as an express button's. Returns a copy of `extensions` with the ID from `takePreparedSessionId()` under the `woocommerce/fraud-protection` namespace, as `blackbox_session_id`. It always replaces a session ID already in the data, so an earlier attempt's ID is never sent again; when no session ID is ready, the copy reports why instead. A value that is not an object is returned unchanged. Since 0.3.2. |
+| `addSessionIdToExtensions( extensions: object ): object` | For a Store API request whose extension data is built synchronously, such as an express button's. Returns a copy of `extensions` with the ID from `takePreparedSessionId()` under the `woocommerce/fraud-protection` namespace, as `blackbox_session_id`. It always replaces a session ID already in the data, so an earlier attempt's ID is never sent again; when no session ID is ready, the copy reports why instead. A value that is not an object is returned unchanged. Since 0.4.0. |
 | `config.sessionIdField` | The name of the request field for the session ID: `SessionVerifier::SESSION_ID_FIELD`. The other `config` entries are internal. |
 
 A session ID belongs to one payment attempt: verify each ID only once. The [integration guide](integration-guide.md#2-send-the-session-id) shows `takeSessionId()`, and its [express checkout section](integration-guide.md#express-checkout) shows `prepareSessionId()` and `addSessionIdToExtensions()`.

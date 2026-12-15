@@ -13,6 +13,7 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\GatewayNativeSu
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalPaymentDataCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\PaymentDataResolver;
 use Automattic\WooCommerce\FraudProtection\FraudProtectionFeature;
+use Automattic\WooCommerce\FraudProtection\GatewayPaymentData;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentInstrumentData;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMethodData;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMode;
@@ -44,6 +45,13 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	private PayPalPaymentDataCompat $sut;
 
 	/**
+	 * The gateway payment data service that the compatibility layer registers with.
+	 *
+	 * @var GatewayPaymentData
+	 */
+	private GatewayPaymentData $gateway_payment_data;
+
+	/**
 	 * The logged-in test customer ID.
 	 *
 	 * @var int
@@ -59,8 +67,12 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		$this->customer_id = $this->factory->user->create( array( 'role' => 'customer' ) );
 		wp_set_current_user( $this->customer_id );
 		add_filter( 'woocommerce_payment_token_class', array( $this, 'map_paypal_token_class' ), 10, 2 );
+		$this->gateway_payment_data = new GatewayPaymentData();
+		$this->gateway_payment_data->init( new GatewayNativeSupport() );
+
 		$this->sut = new PayPalPaymentDataCompat();
-		$this->sut->init( new GatewayNativeSupport() );
+		$this->sut->init( $this->gateway_payment_data );
+		$this->sut->register();
 	}
 
 	/**
@@ -80,20 +92,61 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		$this->register_payment_gateways( new FakeNativeGateway( 'ppcp-gateway', array( FraudProtectionFeature::PAYMENT_DATA ) ) );
 		$resolved = new PaymentMethodData( 'ppcp-credit-card-gateway' );
 
-		$result = $this->sut->resolve( $resolved, array( 'funding_source' => 'venmo' ) );
+		$result = $this->resolve( $resolved, array( 'funding_source' => 'venmo' ) );
 
 		$this->assertSame( $resolved, $result, 'The gateway resolves its own payment data' );
 	}
 
 	/**
-	 * @testdox Returns resolved for non-PayPal payment methods.
+	 * @testdox A declaration on one PayPal payment method gateway covers only that payment method.
 	 */
-	public function test_returns_resolved_for_non_paypal(): void {
-		$resolved = new PaymentMethodData( 'stripe', 'card' );
+	public function test_payment_method_gateway_declaration_covers_only_its_attempts(): void {
+		PayPalConnectionStateStub::set_sandbox( true );
+		$this->register_payment_gateways( new FakeNativeGateway( 'ppcp-credit-card-gateway', array( FraudProtectionFeature::PAYMENT_DATA ) ) );
+		$resolved = new PaymentMethodData( 'ppcp-credit-card-gateway' );
 
-		$result = $this->sut->resolve( $resolved );
+		$this->assertSame( $resolved, $this->resolve( $resolved ) );
+		$this->assertSame( PaymentMode::Test->value, $this->resolve( new PaymentMethodData( 'ppcp-gateway' ) )->to_array()['transaction_mode'] );
+	}
+
+	/**
+	 * @testdox Stands aside for the gateways that PayPal Payments' own resolver covers.
+	 */
+	public function test_stands_aside_for_paypal_resolver(): void {
+		PayPalConnectionStateStub::set_sandbox( true );
+		$this->gateway_payment_data->register_resolver( 'ppcp-credit-card-gateway', static fn( array $fields, PaymentMethodData $resolved ) => new PaymentMethodData( $resolved->get_gateway(), 'from_paypal' ) );
+
+		$this->assertSame( 'from_paypal', $this->resolve( new PaymentMethodData( 'ppcp-credit-card-gateway' ) )->to_array()['payment_type'] );
+		$this->assertSame( PaymentMode::Test->value, $this->resolve( new PaymentMethodData( 'ppcp-gateway' ) )->to_array()['transaction_mode'], 'The main gateway is not covered' );
+	}
+
+	/**
+	 * @testdox Returns resolved for non-PayPal payment methods.
+	 *
+	 * @dataProvider non_paypal_gateway_provider
+	 *
+	 * @param string $gateway_id Gateway ID of the attempt.
+	 */
+	public function test_returns_resolved_for_non_paypal( string $gateway_id ): void {
+		PayPalConnectionStateStub::set_sandbox( true );
+		$resolved = new PaymentMethodData( $gateway_id, 'card' );
+
+		$result = $this->resolve( $resolved, array( 'funding_source' => 'venmo' ) );
 
 		$this->assertSame( $resolved, $result );
+	}
+
+	/**
+	 * Gateways that are not PayPal Payments', including ones whose ID starts with `ppcp` but not `ppcp-`.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public function non_paypal_gateway_provider(): array {
+		return array(
+			'another gateway'       => array( 'stripe' ),
+			'ppcp without a hyphen' => array( 'ppcp' ),
+			'ppcp and underscore'   => array( 'ppcp_custom' ),
+		);
 	}
 
 	/**
@@ -102,7 +155,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	public function test_includes_test_mode(): void {
 		PayPalConnectionStateStub::set_sandbox( true );
 
-		$result = $this->sut->resolve(
+		$result = $this->resolve(
 			new PaymentMethodData( 'ppcp-gateway' )
 		);
 
@@ -115,7 +168,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	public function test_includes_live_mode(): void {
 		PayPalConnectionStateStub::set_sandbox( false );
 
-		$result = $this->sut->resolve(
+		$result = $this->resolve(
 			new PaymentMethodData( 'ppcp-gateway' )
 		);
 
@@ -127,7 +180,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	 */
 	public function test_transaction_mode_unknown_when_not_connected(): void {
 		// Default state: not connected (null).
-		$result = $this->sut->resolve(
+		$result = $this->resolve(
 			new PaymentMethodData( 'ppcp-gateway' )
 		);
 
@@ -140,7 +193,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	public function test_matches_ppcp_card_button_gateway(): void {
 		PayPalConnectionStateStub::set_sandbox( true );
 
-		$result = $this->sut->resolve(
+		$result = $this->resolve(
 			new PaymentMethodData( 'ppcp-card-button-gateway' )
 		);
 
@@ -154,7 +207,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		PayPalConnectionStateStub::set_sandbox( true );
 		PayPalContainerStub::set_merchant_id( ' merchant_123 ' );
 
-		$result = $this->sut->resolve( new PaymentMethodData( 'ppcp-card-button-gateway' ) );
+		$result = $this->resolve( new PaymentMethodData( 'ppcp-card-button-gateway' ) );
 		$array  = $result->to_array();
 
 		$this->assertSame( 'merchant_123', $array['merchant_identifier'] );
@@ -174,7 +227,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	public function test_resolves_valid_saved_paypal_payments_wallet_token( string $token_type, string $payment_type, ?string $email, ?string $wallet ): void {
 		PayPalConnectionStateStub::set_sandbox( true );
 		PayPalContainerStub::set_merchant_id( 'merchant_123' );
-		$this->sut->register();
+		$this->gateway_payment_data->register();
 		$token = $this->create_saved_token( $token_type, 'ppcp-gateway', null, $email );
 
 		$result = ( new PaymentDataResolver() )->resolve(
@@ -211,7 +264,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	public function test_preserves_saved_paypal_payments_card_token(): void {
 		PayPalConnectionStateStub::set_sandbox( true );
 		PayPalContainerStub::set_merchant_id( 'merchant_123' );
-		$this->sut->register();
+		$this->gateway_payment_data->register();
 		$token = $this->create_saved_token( 'CC', 'ppcp-credit-card-gateway' );
 
 		$array = ( new PaymentDataResolver() )->resolve(
@@ -242,7 +295,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		$token = $this->create_saved_token( 'PayPal', 'ppcp-gateway', null, $email );
 		PayPalPaymentTokenStub::set_email_throws( $throws );
 
-		$array = $this->sut->resolve(
+		$array = $this->resolve(
 			new PaymentMethodData( 'ppcp-gateway' ),
 			array( 'wc-ppcp-gateway-payment-token' => (string) $token->get_id() )
 		)->to_array();
@@ -272,7 +325,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	 * @param mixed $token_value Submitted token value.
 	 */
 	public function test_does_not_mark_missing_or_invalid_token_as_saved( $token_value ): void {
-		$array = $this->sut->resolve(
+		$array = $this->resolve(
 			new PaymentMethodData( 'ppcp-gateway' ),
 			array( 'wc-ppcp-gateway-payment-token' => $token_value )
 		)->to_array();
@@ -301,7 +354,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		$other_customer_id = $this->factory->user->create( array( 'role' => 'customer' ) );
 		$token             = $this->create_saved_token( 'PayPal', 'ppcp-gateway', $other_customer_id );
 
-		$array = $this->sut->resolve(
+		$array = $this->resolve(
 			new PaymentMethodData( 'ppcp-gateway' ),
 			array( 'wc-ppcp-gateway-payment-token' => (string) $token->get_id() )
 		)->to_array();
@@ -315,7 +368,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	public function test_does_not_mark_token_from_another_gateway_as_saved(): void {
 		$token = $this->create_saved_token( 'PayPal', 'ppcp-credit-card-gateway' );
 
-		$array = $this->sut->resolve(
+		$array = $this->resolve(
 			new PaymentMethodData( 'ppcp-gateway' ),
 			array( 'wc-ppcp-gateway-payment-token' => (string) $token->get_id() )
 		)->to_array();
@@ -336,7 +389,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		PayPalContainerStub::set_merchant_id( $merchant_id );
 		PayPalContainerStub::set_merchant_id_throws( $throws );
 
-		$array = $this->sut->resolve( new PaymentMethodData( 'ppcp-gateway' ) )->to_array();
+		$array = $this->resolve( new PaymentMethodData( 'ppcp-gateway' ) )->to_array();
 
 		$this->assertNull( $array['merchant_identifier'] );
 		$this->assertSame( 'account', $array['merchant_identifier_type'] );
@@ -362,7 +415,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 
 		$resolved = new PaymentMethodData( 'ppcp-gateway', 'paypal', true );
 
-		$result = $this->sut->resolve( $resolved );
+		$result = $this->resolve( $resolved );
 
 		$this->assertNotSame( $resolved, $result );
 		$array = $result->to_array();
@@ -380,7 +433,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	 * @param string $expected_wallet Expected wallet value.
 	 */
 	public function test_resolves_dedicated_wallet_gateway( string $gateway, string $expected_wallet ): void {
-		$array = $this->sut->resolve( new PaymentMethodData( $gateway ) )->to_array();
+		$array = $this->resolve( new PaymentMethodData( $gateway ) )->to_array();
 
 		$this->assertSame( $expected_wallet, $array['instrument']['wallet'] );
 	}
@@ -406,7 +459,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	 * @param string $expected_wallet Expected wallet value.
 	 */
 	public function test_normalizes_funding_source( string $funding_source, string $expected_wallet ): void {
-		$array = $this->sut->resolve(
+		$array = $this->resolve(
 			new PaymentMethodData( 'ppcp-gateway' ),
 			array( 'funding_source' => $funding_source )
 		)->to_array();
@@ -436,7 +489,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	 * @testdox Dedicated gateway takes priority over a request fallback.
 	 */
 	public function test_dedicated_gateway_takes_priority_over_request_fallback(): void {
-		$array = $this->sut->resolve(
+		$array = $this->resolve(
 			new PaymentMethodData( 'ppcp-applepay' ),
 			array( 'funding_source' => 'venmo' )
 		)->to_array();
@@ -460,7 +513,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 			)
 		);
 
-		$array = $this->sut->resolve( $resolved, array( 'funding_source' => 'venmo' ) )->to_array();
+		$array = $this->resolve( $resolved, array( 'funding_source' => 'venmo' ) )->to_array();
 
 		$this->assertSame( 'existing_wallet', $array['instrument']['wallet'] );
 		$this->assertSame( 'payer@example.com', $array['instrument']['payer_email'] );
@@ -474,7 +527,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	 * @param mixed $funding_source Submitted funding source.
 	 */
 	public function test_ignores_invalid_funding_source( $funding_source ): void {
-		$array = $this->sut->resolve(
+		$array = $this->resolve(
 			new PaymentMethodData( 'ppcp-gateway' ),
 			array( 'funding_source' => $funding_source )
 		)->to_array();
@@ -494,6 +547,17 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 			'array'   => array( array( 'paypal' ) ),
 			'object'  => array( new \stdClass() ),
 		);
+	}
+
+	/**
+	 * Resolve payment data through the gateway payment data service, as the resolved-payment-data filter does.
+	 *
+	 * @param PaymentMethodData $resolved       Previously resolved data.
+	 * @param array             $payment_fields Payment fields of the attempt.
+	 * @return PaymentMethodData
+	 */
+	private function resolve( PaymentMethodData $resolved, array $payment_fields = array() ): PaymentMethodData {
+		return $this->gateway_payment_data->apply_resolver( $resolved, $payment_fields );
 	}
 
 	/**

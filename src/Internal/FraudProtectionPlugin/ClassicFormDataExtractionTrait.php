@@ -12,11 +12,11 @@ use Automattic\WooCommerce\FraudProtection\ClassicFormRequestData;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Shared request data extraction for protectors and compat layers that read from $_POST.
+ * Shared request data extraction for the classic protectors that read from $_POST.
  *
- * Delegates to the public {@see ClassicFormRequestData}, which extensions with their
- * own form handlers use directly. BlocksCheckoutProtector reads from WP_REST_Request
- * and does not use this trait.
+ * Delegates to the public {@see ClassicFormRequestData}, which compat layers and
+ * extensions with their own form handlers use directly. BlocksCheckoutProtector reads
+ * from WP_REST_Request and does not use this trait.
  */
 trait ClassicFormDataExtractionTrait {
 

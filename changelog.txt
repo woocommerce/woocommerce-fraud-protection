@@ -1,13 +1,10 @@
 *** WooCommerce Fraud Protection Changelog ***
 
-YYYY-xx-xx - version 0.3.2
-* Fixed - Cards saved with WooPayments on the My Account "Add payment method" page are now analyzed before WooPayments sends them to the card issuer, instead of after.
-* Fixed - When a card saved with WooPayments on the My Account "Add payment method" page is changed after it is first submitted, the card that WooPayments saves is now the one analyzed.
-* Fixed - Payments with Mercado Pago saved cards on the classic checkout are no longer rejected after the shopper authorizes them.
-* Fixed - When a shopper retries a payment, or closes PayPal and pays with another gateway, the new attempt now always gets a new browser session.
-* Fixed - Apple Pay, Google Pay, and Cash App Pay payments made with Square on the pay-for-order page are now analyzed with the shopper's browser session.
-* Fixed - When a classic checkout update contains a NUL byte, only the malformed field is ignored. Previously, the fields after it were ignored, and on PHP 8.6 the update was not tracked and an error was logged.
-* Fixed - Payment attempts with Kustom's embedded checkout are now analyzed with the shopper's browser session. On the Checkout block, this requires Kustom Checkout 2.24.1 or later.
+2026-12-14 - version 0.4.0
+* Fixed - WP Rocket and NitroPack no longer delay the fraud protection scripts or save their own copy of them, so sites with these plugins always load the current scripts.
+* Dev - The new `woocommerce_fraud_protection_script_attributes` filter sets the attributes on the tags of the fraud protection scripts, for example to exclude them from the script optimization of other caching plugins.
+* Fixed - A matching custom rule now applies to a payment attempt that reuses the decision of an earlier request in the same attempt, such as a PayPal order created from the cart before the billing email was entered. Payments that a cashier records in WooCommerce POS are not affected.
+* Fixed - On the My Account "Add payment method" page, when the card that Stripe or WooPayments saves can't be confirmed as the one analyzed when it was first submitted, it is now analyzed again instead of reusing the earlier result.
 * Dev - Payment gateways can declare a native Fraud Protection integration by adding `fraud_protection_payment_data`, `fraud_protection_checkout`, `fraud_protection_add_payment_method`, or `fraud_protection_express_checkout` to their supported features, and the new `wp wc fraud-protection native-integrations list` command lists the declaring gateways.
 * Dev - Extensions other than payment gateways can declare native integrations, such as `change_payment_method`, under their own plugin slug with the new `NativeIntegrationRegistry`, from the new `woocommerce_fraud_protection_register_native_integrations` action, and `wp wc fraud-protection native-integrations list` lists the declarations.
 * Dev - Payment gateways can make one of their own scripts depend on the shared browser scripts when they register it, with the new `BlackboxScriptHandler::register_scripts_for()`, so the shared scripts load only on pages where that script is enqueued.
@@ -16,7 +13,32 @@ YYYY-xx-xx - version 0.3.2
 * Dev - Payment gateways can describe the payment instrument of their own attempts with the new `GatewayPaymentData` class, which runs their resolver only for their attempts and keeps the existing data when it fails. Resolvers and `GatewayRequestVerifier` reference readers can be registered for a gateway ID or for every gateway ID with a given prefix.
 * Dev - The `window.wcFraudProtection.prepareSessionId()` and `takePreparedSessionId()` browser methods are now part of the public API, for payment surfaces that must add the session ID synchronously.
 * Dev - The new `window.wcFraudProtection.takeSessionId()` browser method resolves to a session ID for one payment attempt and starts a fresh session for the next one, so payment surfaces no longer call `reset()` themselves, and `addSessionIdToExtensions()` adds a prepared session ID to the extension data of a Store API request, such as an express button's.
-* Dev - The `LearningModeContext` class, deprecated since 0.2.2 when the learning-mode filter stopped running, was removed.
+* Dev - A `SuppliedDecision` created with the new `$apply_merchant_rules` argument set to `false` keeps its decision when a custom rule matches, for payments that involve no shopper, such as those recorded by staff at a point-of-sale till.
+* Dev - The built-in payment data for Stripe and WooPayments attempts now comes through `GatewayPaymentData`, so it stands aside for the gateways for which Stripe or WooPayments register their own resolver.
+* Updated - The checkout that completes a PayPal Payments order created from the PayPal buttons or a saved PayPal account now reuses the earlier analysis only when it completes that same PayPal order with the same cart items, and these earlier analyses include the PayPal payment details, such as the wallet and whether PayPal runs in sandbox mode.
+* Dev - Payment gateways that create a WooCommerce order and pay it themselves can link it to the verification of its attempt with the new `GatewayRequestVerifier::store_session_id_on_order()`, and `GatewayRequestVerifier` reference readers receive the source of the request whose decision is kept.
+* Updated - The checkout that completes a WooCommerce Subscriptions free trial paid with PayPal Payments now reuses the earlier analysis of the saved PayPal account or card only when PayPal Payments completes the trial with that same saved payment method and the cart items are the same, and this earlier analysis includes the PayPal payment details. A logged-in customer's PayPal account is analyzed again at checkout.
+* Dev - Payment gateways whose provider exchanges the reference of a verified request for another one, such as a setup token for a payment token, can keep the decision under the new reference by calling the new `GatewayRequestVerifier::move_kept_decision()`.
+
+2026-11-23 - version 0.3.3
+* Added - New `wp wc fraud-protection payment-attempts list` and `get` commands show recorded payment attempts, and new `wp wc fraud-protection custom-rules` commands list, show, create, update, and delete custom rules. They are available when the merchant-facing features are enabled.
+* Added - New `wp wc fraud-protection payment-attempts delete` command deletes recorded payment attempts by ID, or every attempt recorded with an email address or IP address. It is available when the merchant-facing features are enabled. New `--email` and `--ip` options of `payment-attempts list` list the attempts with an exact email address or IP address.
+* Dev - `wp wc fraud-protection sessions prune` is deprecated in favor of `wp wc fraud-protection payment-attempts prune`. It still works, and it now prints a deprecation warning.
+* Fixed - On the pay-for-order page, when a payment ends without leaving the page, for example a declined card or a closed payment window, the shopper's next try is now analyzed as a new attempt instead of being rejected.
+* Fixed - When custom rules can't be read from the database, the payment activity list now shows an error instead of showing attempts as having no rules. On sites with a persistent object cache, the rules also apply again on the next checkout instead of being skipped for up to five minutes.
+* Fixed - The payment activity filter for attempts with or without custom rules no longer counts an attempt as having a rule for an email address that differs from the attempt's address only in accents or similar letters, such as "jose@" and "josé@". It also finds the rules for IPv6 addresses that contain a single zero group, such as `2001:db8:1:2:3:4:0:5`.
+* Fixed - Payment attempts keep the shopper's browser session when the Blackbox SDK loaded on the page has no flush() method.
+
+2026-11-16 - version 0.3.2
+* Fixed - Cards saved with WooPayments on the My Account "Add payment method" page are now analyzed before WooPayments sends them to the card issuer, instead of after.
+* Fixed - When a card saved with WooPayments on the My Account "Add payment method" page is changed after it is first submitted, the card that WooPayments saves is now the one analyzed.
+* Fixed - Payments with Mercado Pago saved cards on the classic checkout are no longer rejected after the shopper authorizes them.
+* Fixed - When a shopper retries a payment, or closes PayPal and pays with another gateway, the new attempt now always gets a new browser session.
+* Fixed - Apple Pay and Google Pay payments made with Square's wallet buttons on product, cart, and classic checkout pages are now analyzed with the shopper's browser session.
+* Fixed - Apple Pay, Google Pay, and Cash App Pay payments made with Square on the pay-for-order page are now analyzed with the shopper's browser session.
+* Fixed - When a classic checkout update contains a NUL byte, only the malformed field is ignored. Previously, the fields after it were ignored, and on PHP 8.6 the update was not tracked and an error was logged.
+* Fixed - Payment attempts with Kustom's embedded checkout are now analyzed with the shopper's browser session. On the Checkout block, this requires Kustom Checkout 2.24.1 or later.
+* Fixed - On the Checkout block, when Kustom refuses a payment and the shopper comes back to the page to pay again or to choose another payment method, the new attempt now gets a new browser session instead of being analyzed without one.
 * Dev - `window.wcFraudProtection.acquireSessionId()` no longer returns a session ID that it already returned. It starts a fresh session instead, and resolves to an empty string if that session does not arrive in time.
 
 2026-11-02 - version 0.3.1
