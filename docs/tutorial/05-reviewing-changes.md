@@ -307,7 +307,7 @@ Each case shows a real finding, what would have gone wrong, and the knowledge th
 ### Session ID lifecycle
 
 - Is each session ID used for exactly one attempt?
-- After a failed or blocked step, are the fields cleared and the session reset? After a successful intermediate step, is the ID kept for the final post?
+- After a failed or blocked step, are the fields cleared and the session reset? After a successful intermediate step, what does the final post need? Usually a new ID, with the earlier decision carried by a reference, as after a PayPal setup-token or vault-order request; sometimes the ID that is already in the form, as in the Stripe Add payment method post. Check the lifecycle each flow requires.
 - Is single-use bookkeeping on the lowest-level path every caller uses (`acquireSessionIdResult()`)?
 - Does a later request of the same attempt need the earlier request's decision? Is the reuse bound to a reference that the gateway's server created, rather than to a shared session ID?
 - Can the payment end without leaving the page, or the page come back from the back-forward cache? Does the shopper's next submit get a new ID, while a gateway's re-submit keeps it?

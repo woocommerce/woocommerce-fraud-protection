@@ -82,7 +82,7 @@ Notes:
 - PHP is older than 8.1;
 - the constant `WC_FRAUD_PROTECTION_DISABLED` is `true`;
 - `WC_FRAUD_PROTECTION_VERSION` is already defined (another copy is running);
-- it's the MU-plugin copy and an active regular copy exists. The MU copy always yields.
+- it's the MU-plugin copy and another active copy exists. The MU copy always yields to a distinct copy; an active regular plugin entry that resolves to the MU copy's own file isn't another copy, so the MU copy starts.
 
 `woocommerce-fraud-protection-loader.php` is the MU-plugin loader for managed installations. It requires the main file from `mu-plugins/woocommerce-fraud-protection/`, and only when the MU copy actually started, it fixes asset URLs for the symlinked location and defines `WC_FRAUD_PROTECTION_MANAGED_INSTALL`. A managed install loads translations from `WP_LANG_DIR/woocommerce-fraud-protection/` and keeps them current with `ManagedTranslationUpdater`.
 

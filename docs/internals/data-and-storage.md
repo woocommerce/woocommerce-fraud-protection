@@ -58,7 +58,7 @@ Merchant allow and block rules. Stored by `RuleStore`. The REST routes and the `
 |--------|---------|
 | `id` | Auto-increment ID |
 | `action` | `allow` or `block` |
-| `status` | `active`, `disabled` or `deleted` (soft delete) |
+| `status` | `active`, `disabled` or `deleted` (soft delete). A deleted rule keeps its `conditions`, including the email or IP address; only `condition_hash` is cleared. Deleting payment attempts doesn't remove rules, so a privacy request for a shopper must also cover the rules that name them. |
 | `position` | Evaluation order; allow rules are seeded above block rules |
 | `conditions` | JSON condition document: field (`email` or `ip`), operator, value |
 | `condition_hash` | Hash of the normalized conditions; unique among live rules, `NULL` when deleted |
@@ -89,7 +89,7 @@ The WooCommerce session ([`WC()->session`](https://woocommerce.github.io/code-re
 | Key | Written by | Content | Lifetime |
 |-----|------------|---------|----------|
 | `_wc_fraud_protection_session_id` | `SessionVerifier` | Last session ID the service returned | Until the next verification; copied to the classic-checkout order |
-| `fraud_protection_collected_data` | `SessionDataCollector` | Tracker events, at most 128 | Until an order moves from `checkout-draft`, `pending` or `failed` to `processing`, `completed` or `on-hold` |
+| `fraud_protection_collected_data` | `SessionDataCollector` | Tracker events, at most 128 | Until an order moves from `checkout-draft`, `pending` or `failed` to `processing`, `completed` or `on-hold` in a request that has the shopper's WooCommerce session. A status change made elsewhere, such as by a gateway webhook or cron, doesn't clear them; they then last until the WooCommerce session expires. |
 | `fraud_protection_collected_events_truncated` | `SessionDataCollector` | `true` once older events were dropped | Same |
 | `_fraud_protection_customer_identity_id` | `SessionIdentityManager` | Identity ID, mirrored from the `wfp_id` cookie | Session |
 | `_wc_fraud_protection_reusable_decisions` | `GatewayRequestVerifier` | Kept decisions, keyed by the pattern of the matching reference reader (or the gateway ID when none matches), so gateways matched by the same reader share one: `ppcp-*`, `stripe*`, `woocommerce_payments`. Each holds the source, the session ID, the decision, the reference, and the hash of the cart items when the request was verified. It holds the decisions of gateways that call `reuse_decision_for()` and of the compatibility layers for PayPal Payments, Stripe and WooPayments. | Used up by the submission that carries the reference, even when its cart items changed and it's verified instead. Replaced or cleared by the next `reuse_decision_for()` for the same key, dropped when it fails validation, and discarded by `PayPalCompat` at each PayPal verification. `move_kept_decision()` changes its reference, and `store_session_id_on_order()` reads it without using it up. |

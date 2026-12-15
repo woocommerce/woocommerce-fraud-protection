@@ -22,7 +22,7 @@ This reference describes each script under `assets/js/`: when it loads, what it 
 
 - **Fail open.** A script never stops a payment. It never rejects, never throws out of a handler, and sends the request without a session ID when it has none.
 - **Take the session ID at submission.** `acquireSessionIdResult()` asks the SDK to send its latest data before it hands out the ID, so take the ID when the shopper submits, not ahead of time. An SDK without `flush()` can't do that, and the method only reads the ID with `getSessionId()`.
-- **One session ID, one attempt.** An ID is never reused by a later attempt. When an attempt takes more than one request, such as Stripe's setup-intent request followed by the final form post on Add payment method, they all carry the same ID. After the attempt has used it, the script starts a fresh session with `reset()`, or uses a method that does it.
+- **One session ID, one attempt.** A script never hands an ID to a later attempt. The exception is a flow where the browser isn't told when the ID was used: a retry in Kustom's iframe, with no cart update in between, still carries the used ID, and the server sends that request without it (see [KustomCompat](compatibility-layers.md#kustomcompat)). When an attempt takes more than one request, such as Stripe's setup-intent request followed by the final form post on Add payment method, they all carry the same ID. After the attempt has used it, the script starts a fresh session with `reset()`, or uses a method that does it.
 - **Reset only after use.** Resetting before the request is sent changes the session that the request is about to report.
 - **Report why there's no ID.** Without an ID, the script sends the reason instead (see [Missing session ID reasons](#missing-session-id-reasons)).
 - **Don't run gateway handlers twice.** Holding a submission and re-submitting it must not start a gateway's tokenization twice.
@@ -132,7 +132,8 @@ Details that matter:
 
 - Preparation uses the SDK's `getSessionId()`, not `flush()`: ahead of the payment attempt there's nothing new to send.
 - The slot never accepts an ID in `handedOutSessionIds`, so it never prepares an ID that a request already used.
-- An expired or empty slot waits for the shopper's next activity (pointer, key, touch, focus, blur, visibility change) before starting a new session. A page left open doesn't keep creating sessions. `window` `blur` is in the list because a click inside a cross-origin express-button iframe reaches the page only as a blur.
+- An expired slot, or an empty slot that `takePreparedSessionId()` finds, waits for the shopper's next activity (pointer, key, touch, focus, blur, visibility change) before starting a new session. A page left open doesn't keep creating sessions.
+- A preparation that fails is retried a few times. After the last retry, the slot stays empty and nothing waits for activity: only a `takePreparedSessionId()` call, which then waits for activity, or a `reset()` starts preparing again. `kustom-blocks-checkout.js` follows the slot with `onPreparedSessionIdChange()` and never takes from it, so for Kustom the slot stays empty until the next `reset()`. `window` `blur` is in the list because a click inside a cross-origin express-button iframe reaches the page only as a blur.
 - A counter (`preparation`) discards results from a preparation that a later `reset()` replaced.
 
 ## blocks-checkout.js
@@ -144,7 +145,7 @@ Runs on pages with the Checkout block.
 - **After success:** no reset. The page navigates to the order confirmation.
 - **When the attempt stops in the browser:** a gateway can reject the card details after validation, before the request is sent. The checkout store goes back to idle without `onCheckoutFail`. A [`wp.data.subscribe()`](https://developer.wordpress.org/block-editor/reference-guides/packages/packages-data/#subscribe) watcher notices that an acquired ID was never sent and resets.
 
-The Store API fills missing extension keys with `null`. The server uses that to tell "the script ran and had no ID" (an empty string) from "the script didn't run" (`null`).
+The Store API fills missing extension keys with `null`. The server uses that to tell "the script ran and had no ID" (an empty string) from "no value was submitted" (`null`), which it reports as `not_submitted`. A `null` usually means the script didn't run, but not always: when `setExtensionData()` throws, the callback catches the error and lets the checkout continue without writing the field.
 
 ## shortcode-checkout.js
 
@@ -262,7 +263,7 @@ The checkout that completes a PayPal payment always acquires its own session ID.
 
 ## kustom-blocks-checkout.js
 
-Loaded on the Checkout block when the Kustom gateway is available and doesn't declare `fraud_protection_express_checkout`. Kustom's servers place the order through the Store API after the shopper pays in its iframe, so the block's submit events never run. Kustom (2.24.1 or later) stores the block's extension data in the WooCommerce session and sends it with that request.
+Loaded on the Checkout block when the Kustom gateway is available and doesn't declare `fraud_protection_express_checkout`. Kustom's servers have the order placed through the Store API when the shopper clicks buy in its iframe, so the block's submit events never run. Kustom (2.24.1 or later) stores the block's extension data in the WooCommerce session and sends it with that request.
 
 - The script calls `prepareSessionId()` and follows the prepared ID through `onPreparedSessionIdChange()`, without taking it, so the session keeps collecting until the order is placed.
 - While Kustom (`kco`) is the selected payment method, it keeps the ID, or `not_ready` when none is ready, in the checkout's extension data under `woocommerce/fraud-protection`. Without the SDK, `onPreparedSessionIdChange()` is missing, and the script keeps `sdk_unavailable` there instead. It subscribes to `wc/store/payment`, because the shopper can select Kustom after the ID is ready.

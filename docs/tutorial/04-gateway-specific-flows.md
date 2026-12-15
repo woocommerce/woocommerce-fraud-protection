@@ -27,7 +27,7 @@ A protector verifies the request that WooCommerce hands to the gateway. That wor
 | The card reaches the network **before** the WooCommerce form is posted | On My Account > Add payment method, Stripe and WooPayments create and confirm a setup intent in their own AJAX request, before the form post | The protector runs after the issuer has already seen the card. |
 | The gateway starts the payment through **its own endpoint** | PayPal creates a PayPal order through its own AJAX request | That request never reaches a protector. |
 | The request **skips the form** the plugin's script hooks into | Apple Pay or Google Pay buttons on a product page post straight to the Store API, or to Square's own endpoint | The request reaches the protector, but without a session ID. |
-| The order is placed **without the shopper's browser** | Kustom's servers place the order through the Store API after the shopper pays in its iframe | The request reaches the protector, but no script can add a session ID when it's sent. |
+| The order is placed **without the shopper's browser** | Kustom's servers have the order placed through the Store API when the shopper clicks buy in its iframe | The request reaches the protector, but no script can add a session ID when it's sent. |
 | An extension **replaces WooCommerce's form handler** | WooCommerce Subscriptions handles the "change payment method" form on the Pay for order page itself | The protector's hook never fires. |
 
 There's also a sixth, quieter gap: the protectors know the gateway ID but not much about the payment instrument. Each gateway posts different fields, so the plugin needs gateway-specific code to turn them into a card brand, last four digits, and so on.
@@ -200,4 +200,4 @@ When you work on a gateway flow, or review a change to one, walk through these:
 5. **What proves two requests belong to the same attempt?** Only server-created values, such as a provider order ID kept in the WooCommerce session.
 6. **What happens on every surface?** The same gateway can render on product, cart, mini-cart, classic checkout, checkout block, Pay for order, Add payment method, and the change-payment-method form. Each one loads scripts differently.
 7. **What happens when the gateway declares native support?** The layer must stand aside for exactly the features declared, and stay on for the others.
-8. **What happens when something fails?** No SDK, no Jetpack connection, a gateway API error, an unexpected field type. The payment must still go through.
+8. **What happens when something fails?** No SDK, no Jetpack connection, a gateway API error, an unexpected field type. The failure itself must never block the payment, while the decisions that still exist keep applying: the service's decision when the request still reaches it, and matching merchant rules in every case.

@@ -314,7 +314,7 @@ Square's wallet buttons skip the checkout form (see [Express checkouts](#express
 Kustom Checkout (gateway ID `kco`) replaces the checkout form with an **embedded checkout**: an iframe where the shopper pays.
 
 - **On the classic checkout**, Kustom's template replaces `form-checkout.php` and fires neither `woocommerce_checkout_before_order_review` nor `woocommerce_checkout_order_review`. Its iframe callback then posts the form to the classic checkout endpoint, without submitting the form, so `checkout_place_order` never fires.
-- **On the Checkout block**, Kustom's servers place the order through the Store API after the shopper pays in the iframe. The request doesn't come from the shopper's browser, so the block's submit events never run. Since version 2.24.1, Kustom stores the block's extension data in the WooCommerce session before the shopper pays, and sends it with that request.
+- **On the Checkout block**, when the shopper clicks buy in the iframe, Kustom's servers call a validation endpoint on the store, and Kustom's plugin places the order through the Store API from there. Kustom completes the purchase only if that call succeeds. The request doesn't come from the shopper's browser, so the block's submit events never run. Since version 2.24.1, Kustom stores the block's extension data in the WooCommerce session before the shopper pays, and sends it with that request.
 - **When Kustom refuses an order**, the browser isn't told. The shopper can pay again in the iframe, or switch to another payment method.
 - **When the block's extension data changes**, Kustom's script suspends the iframe, sends the data to the store with a cart update, and resumes the iframe. It also sends a cart update when the shopper changes the address or the shipping option in the iframe.
 
@@ -349,7 +349,7 @@ WooCommerce Subscriptions adds recurring payments. A subscription is a special o
 | Classic checkout | Any checkout hook up to [`process_payment()`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#method_process_payment) | No |
 | Block checkout and express buttons | Store API hooks up to `woocommerce_store_api_checkout_order_processed` | No |
 | Square wallet buttons | Classic checkout hooks, inside Square's wallet checkout request | No |
-| Kustom embedded checkout | The classic or Store API checkout hooks, in the request that Kustom's callback or servers send | No |
+| Kustom embedded checkout | The classic or Store API checkout hooks, in the request that Kustom's validation callback sends after the shopper clicks buy in its iframe. Rejecting the order there stops Kustom from completing the purchase. | Possibly. Kustom's servers decide whether the issuer, for example for 3-D Secure, is contacted before or after that callback, so a check in these hooks can't be relied on to prevent it. |
 | Saved card | Same as the checkout | No |
 | 3DS continuation | None: the server confirmed the intent earlier | Only for an intent the server created after its check |
 | Pay for order | `woocommerce_before_pay_action` | No |

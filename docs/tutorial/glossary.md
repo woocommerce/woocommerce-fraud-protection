@@ -92,7 +92,7 @@ Terms used across the documentation, grouped by area. Each entry links to where 
 | **Verification** | The server-side call that sends a session ID and context to the service and gets a decision. |
 | **Source** | The string naming the flow that asked for a verification, such as `blocks_checkout`. |
 | **Decision** | A `FraudDecision`. `Allow` and `Block` are actionable; anything else is treated as `Allow`. |
-| **Fail open** | Allowing the attempt when something goes wrong, so a broken check never stops a legitimate payment. |
+| **Fail open** | Allowing the attempt when something goes wrong, so a failure of the check doesn't stop the payment by itself. Merchant rules still apply. The one exception is a verification that the service rejects with HTTP 413, which becomes a `Block` with the `request_rejected` trigger. |
 | **Protector** | A plugin class that verifies one WooCommerce flow and enforces the decision. |
 | **Compatibility layer** | A plugin class that does the same for one gateway's or extension's own flow. It stands aside when the gateway or extension declares the matching native integration. See [chapter 4](04-gateway-specific-flows.md#the-compatibility-layers). |
 | **Native integration** | A gateway or extension that protects its own flows with the public API and declares it, so the matching compatibility layer stands aside. `wp wc fraud-protection native-integrations list` lists the declarations. See [chapter 4](04-gateway-specific-flows.md#native-integrations) and the [integration guide](../integration-guide.md). |
@@ -108,7 +108,7 @@ Terms used across the documentation, grouped by area. Each entry links to where 
 | **Kept decision** | A decision that `GatewayRequestVerifier` keeps in the WooCommerce session with a reference, for the submission that completes the attempt. Each gateway, or gateway ID pattern, has one at a time: a new one replaces it. |
 | **Reference reader** | A callback registered with `GatewayRequestVerifier::register_reference_reader()` that reads the reference a submission carries. |
 | **Automatic blocking (automatic protection)** | The merchant setting that enforces the service's block decisions. It's on by default. The admin calls it *Automatic blocking*; the code, its option and its WP-CLI command call it automatic protection. |
-| **Merchant rule** | A merchant's allow or block rule for an email or IP address. Takes priority over the service's decision and over supplied decisions. The admin and WP-CLI call them *custom rules*. |
+| **Merchant rule** | A merchant's allow or block rule for an email or IP address. Takes priority over the service's decision and over supplied decisions, except a supplied decision created with `$apply_merchant_rules` set to `false`. The admin and WP-CLI call them *custom rules*. |
 | **Attempts log** | The sessions table and the list built from it, which the admin calls *Payment activity* and the `wp wc fraud-protection payment-attempts` commands read. |
 | **Trigger** | What decided a recorded attempt: `blackbox`, `verify_error`, `request_rejected`, `allow_rule` or `block_rule`. |
 | **Platform log forwarding** | Sending a sanitized copy of a log entry to the PHP error log for central monitoring. See [Admin and operations](../internals/admin-and-operations.md#forwarding-to-the-platform-log). |

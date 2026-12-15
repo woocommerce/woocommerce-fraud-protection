@@ -76,8 +76,10 @@ Jest tests under `tests/js/` cover each browser script and the settings app.
 `tests/php/smoke/` runs each scenario under `scenarios/` as a separate PHP process with minimal WordPress and WooCommerce stubs. They prove that the plugin degrades instead of crashing the store, and loads the right copy:
 
 - missing dependencies: no WooCommerce, a missing loader target, a missing autoloader, a missing Store API schema, a `null` WooCommerce version, no mailer, an old WooCommerce, an old PHP version;
-- failures at runtime: a failing service, a report without context;
-- copies and loading: the must-use copy yielding to a regular copy, activating the regular plugin while the must-use copy runs, network activation, managed asset URLs, and a direct request to the loader.
+- failures at runtime: a report without context, and script requests in an excluded admin context or with the scripts already configured;
+- copies and loading: the must-use copy yielding to a regular copy, a regular plugin entry that resolves to the must-use copy's own file, activating the regular plugin while the must-use copy runs, network activation, managed asset URLs, and a direct request to the loader.
+
+The smoke scenarios don't simulate a failing service. `ApiClientTest`, `SessionVerifierTest` and `DecisionHandlerTest` cover service failures and fail-open results.
 
 The PHP version scenario and the stubs it loads must stay parseable on PHP 7.4, like the plugin's entry points.
 
@@ -118,7 +120,7 @@ Unit tests can't reproduce browser timing, real gateways, or real service answer
 - **Classic and block checkout**, with the dummy gateway and, for gateway changes, the real gateway in test mode.
 - **Pay for order and Add payment method.** On Pay for order, also a payment that ends on the page (a jQuery `submit` handler on `#order_review` that calls `preventDefault()` and `unblock()` simulates one) followed by a new attempt, and going back and forward to restore the page from the back-forward cache.
 - **Express buttons** on product and cart pages.
-- **Without the SDK**: block `blackbox-api.wp.com` in the browser's developer tools and check that payments go through, with the right reason in the log.
+- **Without the SDK**: block `blackbox-api.wp.com` in the browser's developer tools and check that the missing SDK doesn't block the payment by itself, and that the request is still verified, with the right reason in the log. The server still enforces the service's decision and any matching merchant rule.
 - **A second attempt** on the same page after a failure, checking the session ID in the request changes.
 - **Firefox** for form submission changes.
 
