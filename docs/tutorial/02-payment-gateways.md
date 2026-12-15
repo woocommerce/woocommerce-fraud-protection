@@ -349,7 +349,8 @@ WooCommerce Subscriptions adds recurring payments. A subscription is a special o
 | Classic checkout | Any checkout hook up to [`process_payment()`](https://woocommerce.github.io/code-reference/classes/WC-Payment-Gateway.html#method_process_payment) | No |
 | Block checkout and express buttons | Store API hooks up to `woocommerce_store_api_checkout_order_processed` | No |
 | Square wallet buttons | Classic checkout hooks, inside Square's wallet checkout request | No |
-| Kustom embedded checkout | The classic or Store API checkout hooks, in the request that Kustom's validation callback sends after the shopper clicks buy in its iframe. Rejecting the order there stops Kustom from completing the purchase. | Possibly. Kustom's servers decide whether the issuer, for example for 3-D Secure, is contacted before or after that callback, so a check in these hooks can't be relied on to prevent it. |
+| Kustom embedded checkout, classic | Classic checkout hooks, in the form post that the browser sends when Kustom's iframe raises its validation event, after the shopper clicks buy. Rejecting the order there stops Kustom from completing the purchase. | Possibly. Kustom decides whether the issuer, for example for 3-D Secure, is contacted before or after that validation step, so a check in these hooks can't be relied on to prevent it. |
+| Kustom embedded checkout, block | Store API checkout hooks, in the request that Kustom's servers send to the store's validation endpoint after the shopper clicks buy. Rejecting the order there stops Kustom from completing the purchase. | Possibly, for the same reason. |
 | Saved card | Same as the checkout | No |
 | 3DS continuation | None: the server confirmed the intent earlier | Only for an intent the server created after its check |
 | Pay for order | `woocommerce_before_pay_action` | No |
