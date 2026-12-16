@@ -878,6 +878,25 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox verify_and_block() verifies when there is no cart to check.
+	 */
+	public function test_verifies_without_cart(): void {
+		$this->session_verifier
+			->expects( $this->once() )
+			->method( 'verify_session' )
+			->willReturn( FraudDecision::Allow );
+
+		$cart      = WC()->cart;
+		WC()->cart = null;
+
+		try {
+			$this->sut->verify_and_block( array(), new \WP_Error() );
+		} finally {
+			WC()->cart = $cart;
+		}
+	}
+
+	/**
 	 * @testdox A free cart that an extension makes need payment, such as a WooCommerce Subscriptions free trial, is verified.
 	 */
 	public function test_checkout_with_free_cart_that_needs_payment_verifies(): void {
