@@ -1,7 +1,7 @@
 *** WooCommerce Fraud Protection Changelog ***
 
 YYYY-xx-xx - version 0.4.1
-* Fixed - A matching custom block rule is now enforced when an unexpected error occurs later in the analysis of the payment attempt, such as a failure to save the order, instead of the attempt being allowed.
+* Fixed - A matching custom block rule is now enforced when an unexpected error occurs later in the analysis of the payment attempt, such as a failure to save the order, instead of the attempt being allowed. A failure to link the analysis to the order no longer stops the analysis, so its result applies, including a block when automatic blocking is on.
 
 2026-12-14 - version 0.4.0
 * Fixed - WP Rocket and NitroPack no longer delay the fraud protection scripts or save their own copy of them, so sites with these plugins always load the current scripts.

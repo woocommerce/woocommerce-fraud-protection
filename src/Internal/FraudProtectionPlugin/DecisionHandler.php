@@ -338,6 +338,10 @@ class DecisionHandler {
 			/**
 			 * Fires when a merchant rule has decided the session outcome.
 			 *
+			 * It does not fire when verification fails with an unexpected error after
+			 * the rule matched: the rule's action is still enforced, but this action
+			 * and the recorded attempt are skipped.
+			 *
 			 * @since 0.1.6
 			 * @since 0.4.0 Also fires when a rule supersedes a decision supplied through `woocommerce_fraud_protection_skip_session_verify`.
 			 *

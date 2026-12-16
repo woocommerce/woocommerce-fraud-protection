@@ -587,6 +587,8 @@ do_action( 'woocommerce_fraud_protection_rule_applied', int $rule_id, FraudDecis
 
 `$applied_decision` is the rule's action, which is enforced; `$received_decision` is the automated or supplied decision it replaced; `$session_data` has the same shape as in `woocommerce_fraud_protection_automated_decision`. A callback that throws is logged and does not change the decision.
 
+The action doesn't fire when verification fails with an unexpected error after a rule matched: `SessionVerifier::verify_session()` still returns the rule's action, but the attempt isn't recorded. Don't treat the action as a complete record of rule outcomes.
+
 ```php
 add_action(
 	'woocommerce_fraud_protection_rule_applied',
