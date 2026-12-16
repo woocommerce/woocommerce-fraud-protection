@@ -878,6 +878,49 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox The order of a checkout whose cart needs no payment does not get the session ID of an earlier verification.
+	 */
+	public function test_free_checkout_order_does_not_get_earlier_session_id(): void {
+		$api_client = $this->createMock( ApiClient::class );
+		$api_client->expects( $this->never() )->method( 'verify' );
+
+		$session_verifier = new SessionVerifier();
+		$session_verifier->init(
+			$this->createMock( SessionDataCollector::class ),
+			$api_client,
+			$this->createMock( DecisionHandler::class ),
+			$this->createMock( PaymentDataResolver::class ),
+			new SessionIdNormalizer()
+		);
+		$session_verifier->register();
+		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler );
+		$this->sut->register();
+		WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, 'earlier-session' );
+
+		try {
+			$this->run_checkout_process_hooks();
+			$this->run_checkout_validation(
+				array(
+					'billing_country' => 'US',
+					'payment_method'  => '',
+				),
+				'0'
+			);
+
+			$order = \WC_Helper_Order::create_order();
+			// phpcs:ignore WooCommerce.Commenting.CommentHooks.MissingHookComment -- Test invokes the hook that WC_Checkout::create_order() fires.
+			do_action( 'woocommerce_checkout_order_created', $order );
+		} finally {
+			remove_action( 'woocommerce_checkout_order_created', array( $session_verifier, 'persist_session_id_to_order' ) );
+			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
+		}
+
+		$order = wc_get_order( $order->get_id() );
+		$this->assertInstanceOf( \WC_Order::class, $order );
+		$this->assertSame( '', $order->get_meta( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY ), 'The free order should not carry the earlier session ID' );
+	}
+
+	/**
 	 * @testdox verify_and_block() verifies when there is no cart to check.
 	 */
 	public function test_verifies_without_cart(): void {

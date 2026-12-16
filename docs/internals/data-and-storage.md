@@ -88,7 +88,7 @@ The WooCommerce session ([`WC()->session`](https://woocommerce.github.io/code-re
 
 | Key | Written by | Content | Lifetime |
 |-----|------------|---------|----------|
-| `_wc_fraud_protection_session_id` | `SessionVerifier` | Last session ID the service returned | Until the next verification; copied to the classic-checkout order |
+| `_wc_fraud_protection_session_id` | `SessionVerifier` | Last session ID the service returned | Until the next verification, or a classic checkout that needs no payment, which clears it; copied to the classic-checkout order |
 | `fraud_protection_collected_data` | `SessionDataCollector` | Tracker events, at most 128 | Until an order moves from `checkout-draft`, `pending` or `failed` to `processing`, `completed` or `on-hold` in a request that has the shopper's WooCommerce session. A status change made elsewhere, such as by a gateway webhook or cron, doesn't clear them; they then last until the WooCommerce session expires. |
 | `fraud_protection_collected_events_truncated` | `SessionDataCollector` | `true` once older events were dropped | Same |
 | `_fraud_protection_customer_identity_id` | `SessionIdentityManager` | Identity ID, mirrored from the `wfp_id` cookie | Session |

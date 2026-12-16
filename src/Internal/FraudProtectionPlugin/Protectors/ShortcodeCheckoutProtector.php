@@ -171,6 +171,8 @@ class ShortcodeCheckoutProtector {
 		// Core makes the same check before this hook, and again when it processes the order.
 		$cart = WC()->cart;
 		if ( $cart instanceof \WC_Cart && ! $cart->needs_payment() ) {
+			// Verification would have replaced it; otherwise the order would get an earlier attempt's ID.
+			$this->session_verifier->clear_session_id_from_session();
 			return;
 		}
 

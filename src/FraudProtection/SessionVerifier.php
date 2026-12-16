@@ -446,6 +446,21 @@ class SessionVerifier {
 	}
 
 	/**
+	 * Clear the session ID that the WC session keeps for the next shortcode checkout order.
+	 *
+	 * A shortcode checkout that is not verified calls this, so that
+	 * persist_session_id_to_order() doesn't give its order the session ID
+	 * of an earlier verification in the same WC session.
+	 *
+	 * @internal
+	 *
+	 * @return void
+	 */
+	public function clear_session_id_from_session(): void {
+		$this->store_session_id_in_session( '' );
+	}
+
+	/**
 	 * Update the Blackbox session ID association in order meta and the WC session.
 	 *
 	 * Saves to order meta when an order already exists (blocks checkout,
