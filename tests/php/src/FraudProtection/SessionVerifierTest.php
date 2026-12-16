@@ -869,9 +869,9 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
-	 * @testdox verify_session() applies the service decision when storing the session ID throws and no merchant rule matched.
+	 * @testdox verify_session() stores the session ID on the order and applies the service decision when storing it in the WooCommerce session throws.
 	 */
-	public function test_verify_session_continues_when_storing_the_session_id_throws(): void {
+	public function test_verify_session_continues_when_storing_the_session_id_in_the_wc_session_throws(): void {
 		$this->spy_on_controller_logging();
 		// Creating the order reads the WooCommerce session, so it comes first.
 		$order = \WC_Helper_Order::create_order();
@@ -888,12 +888,50 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 
 		$this->assertSame( FraudDecision::Block, $this->sut->verify_session( 'test-session', 'blocks_checkout', $order->get_id() ) );
 		$this->assertSame( 'resolved-id', $this->sut->last_verified_session_id() );
+		$this->assertSame( 'resolved-id', wc_get_order( $order->get_id() )->get_meta( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY ) );
 		$this->assertLogged(
 			'error',
-			'Storing the verified session ID failed; continuing verification',
+			'Storing the verified session ID in the WooCommerce session failed; continuing verification',
 			array(
 				'event_source'    => 'blocks_checkout',
 				'session_id'      => 'resolved-id',
+				'order_id'        => $order->get_id(),
+				'hook'            => 'session_id_association',
+				'exception_class' => \RuntimeException::class,
+			),
+			true
+		);
+	}
+
+	/**
+	 * @testdox verify_session() stores the session ID in the WooCommerce session and applies the service decision when storing it on the order throws.
+	 */
+	public function test_verify_session_continues_when_storing_the_session_id_on_the_order_throws(): void {
+		$this->spy_on_controller_logging();
+		$order       = \WC_Helper_Order::create_order();
+		$throw_on_id = function ( $meta_id, $object_id, $meta_key ): void {
+			if ( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY === $meta_key ) {
+				throw new \RuntimeException( 'Order meta storage exploded' );
+			}
+		};
+
+		$this->data_collector->method( 'get_collected_data' )->willReturn( array() );
+		$this->api_client->method( 'verify' )->willReturn( VerifyResult::create( FraudDecision::Block, 'resolved-id' ) );
+		$this->decision_handler
+			->expects( $this->once() )
+			->method( 'apply_decision' )
+			->willReturn( FraudDecision::Block );
+
+		add_action( 'added_order_meta', $throw_on_id, 10, 3 );
+		$result = $this->sut->verify_session( 'test-session', 'blocks_checkout', $order->get_id() );
+		remove_action( 'added_order_meta', $throw_on_id, 10 );
+
+		$this->assertSame( FraudDecision::Block, $result );
+		$this->assertSame( 'resolved-id', WC()->session->get( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY ) );
+		$this->assertLogged(
+			'error',
+			'Storing the verified session ID on the order failed; continuing verification',
+			array(
 				'order_id'        => $order->get_id(),
 				'hook'            => 'session_id_association',
 				'exception_class' => \RuntimeException::class,

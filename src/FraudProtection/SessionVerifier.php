@@ -472,8 +472,9 @@ class SessionVerifier {
 	 * pay-for-order). Always saves to WC session so the deferred hook
 	 * can pick it up for shortcode checkout.
 	 *
-	 * Fail-open: an error is logged and verification continues, since the
-	 * decision doesn't depend on the stored association.
+	 * Fail-open: each write is independent. An error is logged and the other
+	 * write and verification continue, since the decision doesn't depend on
+	 * the stored association.
 	 *
 	 * @param string $session_id The Blackbox session ID.
 	 * @param int    $order_id   The WooCommerce order ID (0 for pre-order flows).
@@ -482,27 +483,44 @@ class SessionVerifier {
 	private function update_session_id_association( string $session_id, int $order_id, string $source ): void {
 		try {
 			$this->store_session_id_in_session( $session_id );
-
-			if ( $order_id > 0 ) {
-				$this->store_session_id_in_order( $session_id, $order_id );
-			}
 		} catch ( \Throwable $e ) {
-			FraudProtectionController::log(
-				'error',
-				'Storing the verified session ID failed; continuing verification',
-				array(
-					'event_source'      => $source,
-					'session_id'        => $session_id,
-					'order_id'          => $order_id,
-					'hook'              => 'session_id_association',
-					'exception_class'   => $e::class,
-					'exception_message' => $e->getMessage(),
-					'exception_file'    => $e->getFile(),
-					'exception_line'    => $e->getLine(),
-				),
-				true
-			);
+			$this->log_session_id_storage_failure( $e, 'in the WooCommerce session', $session_id, $order_id, $source );
 		}
+
+		if ( $order_id > 0 ) {
+			try {
+				$this->store_session_id_in_order( $session_id, $order_id );
+			} catch ( \Throwable $e ) {
+				$this->log_session_id_storage_failure( $e, 'on the order', $session_id, $order_id, $source );
+			}
+		}
+	}
+
+	/**
+	 * Log a failure to store the verified session ID.
+	 *
+	 * @param \Throwable $e          The error.
+	 * @param string     $target     Where the ID was being stored, for the message.
+	 * @param string     $session_id The Blackbox session ID.
+	 * @param int        $order_id   The WooCommerce order ID (0 for pre-order flows).
+	 * @param string     $source     The bounded verification source.
+	 */
+	private function log_session_id_storage_failure( \Throwable $e, string $target, string $session_id, int $order_id, string $source ): void {
+		FraudProtectionController::log(
+			'error',
+			sprintf( 'Storing the verified session ID %s failed; continuing verification', $target ),
+			array(
+				'event_source'      => $source,
+				'session_id'        => $session_id,
+				'order_id'          => $order_id,
+				'hook'              => 'session_id_association',
+				'exception_class'   => $e::class,
+				'exception_message' => $e->getMessage(),
+				'exception_file'    => $e->getFile(),
+				'exception_line'    => $e->getLine(),
+			),
+			true
+		);
 	}
 
 	/**
