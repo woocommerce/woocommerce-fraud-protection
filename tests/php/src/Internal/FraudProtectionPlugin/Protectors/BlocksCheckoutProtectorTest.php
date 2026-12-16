@@ -14,6 +14,11 @@ use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
 use Automattic\WooCommerce\FraudProtection\BlockedSessionMessage;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\BlocksCheckoutProtector;
 use Automattic\WooCommerce\FraudProtection\SessionVerifier;
+use Automattic\WooCommerce\FraudProtection\SessionIdNormalizer;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ApiClient;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\PaymentDataResolver;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionDataCollector;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionIdError;
 use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
 use Automattic\WooCommerce\FraudProtection\Tests\FraudProtectionUnitTestCase;
@@ -591,6 +596,90 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 
 		$this->assertSame( $expected_verifications, $verifications, 'Unexpected number of verifications: ' . wp_json_encode( $response->get_data() ) );
 		$this->assertSame( $expected_status, $response->get_status(), 'Unexpected response: ' . wp_json_encode( $response->get_data() ) );
+	}
+
+	/**
+	 * @testdox A Store API checkout that needs no payment removes an earlier attempt's session ID from the draft order it reuses.
+	 */
+	public function test_free_store_api_checkout_clears_session_id_of_reused_draft_order(): void {
+		global $wp_rest_server;
+
+		$api_client = $this->createMock( ApiClient::class );
+		$api_client->expects( $this->never() )->method( 'verify' );
+		$session_verifier = new SessionVerifier();
+		$session_verifier->init(
+			$this->createMock( SessionDataCollector::class ),
+			$api_client,
+			$this->createMock( DecisionHandler::class ),
+			$this->createMock( PaymentDataResolver::class ),
+			new SessionIdNormalizer()
+		);
+		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler );
+
+		$product = \WC_Helper_Product::create_simple_product(
+			true,
+			array(
+				'regular_price' => '0',
+				'price'         => '0',
+				'virtual'       => true,
+			)
+		);
+		wc_empty_cart();
+		WC()->cart->add_to_cart( $product->get_id() );
+
+		// WooCommerce reuses the session's checkout draft whatever the cart holds now, such as
+		// the draft of a blocked paid attempt that was verified before a 100% coupon was applied.
+		$draft_order = \WC_Helper_Order::create_order( 0 );
+		$draft_order->set_status( 'checkout-draft' );
+		$draft_order->update_meta_data( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, 'earlier-session' );
+		$draft_order->save();
+		WC()->session->set( 'store_api_draft_order', $draft_order->get_id() );
+
+		$this->sut->register();
+		add_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+		// Build the routes again so they use the registered extension schema.
+		$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+
+		try {
+			$request = new \WP_REST_Request( 'POST', '/wc/store/v1/checkout' );
+			$request->set_header( 'Content-Type', 'application/json' );
+			$request->set_body(
+				(string) wp_json_encode(
+					array(
+						'billing_address' => array(
+							'first_name' => 'Test',
+							'last_name'  => 'Shopper',
+							'address_1'  => '1 Main St',
+							'city'       => 'New York',
+							'state'      => 'NY',
+							'postcode'   => '10012',
+							'country'    => 'US',
+							'phone'      => '5555550100',
+							'email'      => 'shopper@example.com',
+						),
+						'extensions'      => array(
+							'woocommerce/fraud-protection' => array( 'blackbox_session_id' => 'session-checkout' ),
+						),
+					)
+				)
+			);
+
+			$response = rest_get_server()->dispatch( $request );
+		} finally {
+			remove_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+			remove_action( 'woocommerce_store_api_checkout_update_order_from_request', array( $this->sut, 'extract_request_data' ), 10 );
+			remove_action( 'woocommerce_store_api_checkout_order_processed', array( $this->sut, 'verify_and_block' ) );
+			$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+			WC()->session->set( 'store_api_draft_order', null );
+			wc_empty_cart();
+			$product->delete( true );
+		}
+
+		$this->assertSame( 200, $response->get_status(), 'Unexpected response: ' . wp_json_encode( $response->get_data() ) );
+		$this->assertSame( $draft_order->get_id(), $response->get_data()['order_id'] ?? null, 'The checkout should reuse the draft order' );
+		$order = wc_get_order( $draft_order->get_id() );
+		$this->assertInstanceOf( \WC_Order::class, $order );
+		$this->assertSame( '', $order->get_meta( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY ), 'The free order should not keep the earlier session ID' );
 	}
 
 	/**

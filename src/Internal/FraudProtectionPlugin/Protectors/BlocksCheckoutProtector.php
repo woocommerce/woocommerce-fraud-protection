@@ -176,6 +176,8 @@ class BlocksCheckoutProtector {
 	public function verify_and_block( \WC_Order $order ): void {
 		$cart = WC()->cart;
 		if ( ! $order->needs_payment() && ! ( $cart instanceof \WC_Cart && $cart->needs_payment() ) ) {
+			// The order can be an earlier attempt's draft, which carries that attempt's session ID.
+			$this->session_verifier->clear_session_id_from_order( $order );
 			return;
 		}
 

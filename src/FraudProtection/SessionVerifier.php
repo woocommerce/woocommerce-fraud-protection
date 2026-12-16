@@ -461,6 +461,27 @@ class SessionVerifier {
 	}
 
 	/**
+	 * Remove the session ID stored on an order.
+	 *
+	 * A block checkout that is not verified calls this, because WooCommerce can
+	 * reuse the order of an earlier attempt, which already carries that attempt's
+	 * session ID.
+	 *
+	 * @internal
+	 *
+	 * @param \WC_Order $order The order to clear.
+	 * @return void
+	 */
+	public function clear_session_id_from_order( \WC_Order $order ): void {
+		if ( '' === $order->get_meta( self::ORDER_BLACKBOX_SESSION_ID_KEY ) ) {
+			return;
+		}
+
+		$order->delete_meta_data( self::ORDER_BLACKBOX_SESSION_ID_KEY );
+		$order->save_meta_data();
+	}
+
+	/**
 	 * Update the Blackbox session ID association in order meta and the WC session.
 	 *
 	 * Saves to order meta when an order already exists (blocks checkout,
