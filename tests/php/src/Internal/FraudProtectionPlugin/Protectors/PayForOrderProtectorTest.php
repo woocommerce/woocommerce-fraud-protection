@@ -686,13 +686,12 @@ class PayForOrderProtectorTest extends FraudProtectionUnitTestCase {
 
 		$hook_order = wc_get_order( $this->order->get_id() );
 
-		// Another load of a cached order can share metadata entries with this
-		// one, and an update changes the shared entry in place.
-		$this->assertSame(
-			$this->get_used_session_ids_entry( $hook_order ),
-			$this->get_used_session_ids_entry( wc_get_order( $this->order->get_id() ) ),
-			'The two loads of the order do not share metadata entries, so this test cannot detect a change to the hook order.'
-		);
+		// Before WooCommerce 11.4, another load of a cached order shares
+		// metadata entries with this one, and an update changes the shared
+		// entry in place. WooCommerce 11.4 gives each load its own entries.
+		if ( $this->get_used_session_ids_entry( $hook_order ) !== $this->get_used_session_ids_entry( wc_get_order( $this->order->get_id() ) ) ) {
+			$this->markTestSkipped( 'The two loads of the order do not share metadata entries in this WooCommerce version, so a change to the hook order cannot happen.' );
+		}
 
 		$this->sut->verify_and_block( $hook_order );
 
