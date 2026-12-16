@@ -492,12 +492,12 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	 * @testdox A Store API checkout is verified only when its order needs payment.
 	 * @dataProvider store_api_checkout_payment_provider
 	 *
-	 * @param string $price                 Price of the virtual product in the cart.
-	 * @param bool   $extension_needs_payment Whether an extension, such as WooCommerce Subscriptions for a free trial, makes the cart and order need payment.
+	 * @param string $price                  Price of the virtual product in the cart.
+	 * @param string $extension_payment      How an extension makes a free cart need payment: 'none', 'always', or 'later_callback' (the order needs payment only after a later callback on the hook, as with WooCommerce Subscriptions' free trials).
 	 * @param int    $expected_verifications How many times the session should be verified.
 	 * @param int    $expected_status        Expected response status, with a Block decision.
 	 */
-	public function test_store_api_checkout_verifies_only_orders_that_need_payment( string $price, bool $extension_needs_payment, int $expected_verifications, int $expected_status ): void {
+	public function test_store_api_checkout_verifies_only_orders_that_need_payment( string $price, string $extension_payment, int $expected_verifications, int $expected_status ): void {
 		global $wp_rest_server;
 
 		$product = \WC_Helper_Product::create_simple_product(
@@ -525,9 +525,19 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		update_option( 'woocommerce_bacs_settings', array( 'enabled' => 'yes' ) );
 		WC()->payment_gateways()->init();
 
-		if ( $extension_needs_payment ) {
+		// WooCommerce Subscriptions answers the cart from its recurring carts, but the order only
+		// once it has created the subscriptions, at priority 100 on the hook where the protector verifies.
+		$subscriptions_created = false;
+		$create_subscriptions  = function () use ( &$subscriptions_created ): void {
+			$subscriptions_created = true;
+		};
+		$order_needs_payment   = function ( $needs_payment ) use ( $extension_payment, &$subscriptions_created ) {
+			return 'always' === $extension_payment || $subscriptions_created ? true : $needs_payment;
+		};
+		if ( 'none' !== $extension_payment ) {
 			add_filter( 'woocommerce_cart_needs_payment', '__return_true' );
-			add_filter( 'woocommerce_order_needs_payment', '__return_true' );
+			add_filter( 'woocommerce_order_needs_payment', $order_needs_payment );
+			add_action( 'woocommerce_store_api_checkout_order_processed', $create_subscriptions, 100 );
 		}
 
 		$this->sut->register();
@@ -551,7 +561,7 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 				'woocommerce/fraud-protection' => array( 'blackbox_session_id' => 'session-checkout' ),
 			),
 		);
-		if ( '0' !== $price || $extension_needs_payment ) {
+		if ( '0' !== $price || 'none' !== $extension_payment ) {
 			$body['payment_method'] = 'bacs';
 		}
 
@@ -564,7 +574,8 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		} finally {
 			remove_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
 			remove_filter( 'woocommerce_cart_needs_payment', '__return_true' );
-			remove_filter( 'woocommerce_order_needs_payment', '__return_true' );
+			remove_filter( 'woocommerce_order_needs_payment', $order_needs_payment );
+			remove_action( 'woocommerce_store_api_checkout_order_processed', $create_subscriptions, 100 );
 			if ( null === $bacs_settings ) {
 				delete_option( 'woocommerce_bacs_settings' );
 			} else {
@@ -585,13 +596,14 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	/**
 	 * Store API checkout carts, by whether their order needs payment.
 	 *
-	 * @return array<string, array{string, bool, int, int}>
+	 * @return array<string, array{string, string, int, int}>
 	 */
 	public function store_api_checkout_payment_provider(): array {
 		return array(
-			'free cart'                         => array( '0', false, 0, 200 ),
-			'paid cart'                         => array( '10', false, 1, 403 ),
-			'free cart that needs payment data' => array( '0', true, 1, 403 ),
+			'free cart'                    => array( '0', 'none', 0, 200 ),
+			'paid cart'                    => array( '10', 'none', 1, 403 ),
+			'free cart that needs payment' => array( '0', 'always', 1, 403 ),
+			'free trial whose order needs payment only later on' => array( '0', 'later_callback', 1, 403 ),
 		);
 	}
 

@@ -157,7 +157,11 @@ class BlocksCheckoutProtector {
 	 *
 	 * An order that needs no payment, such as a free order, is not verified:
 	 * WooCommerce completes it without running a gateway, so there is no payment
-	 * attempt. The check is the one WooCommerce makes right after this hook.
+	 * attempt. WooCommerce asks the order right after this hook, but a later
+	 * callback on this hook can still change the answer: WooCommerce Subscriptions
+	 * creates the subscriptions that make a free trial need payment at priority 100.
+	 * The cart answers for those already, so an order is skipped only when the cart
+	 * needs no payment either.
 	 *
 	 * Fail-open: If session_id is empty, verify is still called (Blackbox/server
 	 * decides). SessionVerifier handles all internal errors and returns ALLOW.
@@ -170,7 +174,8 @@ class BlocksCheckoutProtector {
 	 * @throws RouteException When Blackbox returns a BLOCK decision.
 	 */
 	public function verify_and_block( \WC_Order $order ): void {
-		if ( ! $order->needs_payment() ) {
+		$cart = WC()->cart;
+		if ( ! $order->needs_payment() && ! ( $cart instanceof \WC_Cart && $cart->needs_payment() ) ) {
 			return;
 		}
 
