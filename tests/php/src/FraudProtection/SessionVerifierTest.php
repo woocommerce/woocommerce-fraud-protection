@@ -873,8 +873,9 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 	 */
 	public function test_verify_session_continues_when_storing_the_session_id_throws(): void {
 		$this->spy_on_controller_logging();
-		$this->use_throwing_wc_session();
+		// Creating the order reads the WooCommerce session, so it comes first.
 		$order = \WC_Helper_Order::create_order();
+		$this->use_throwing_wc_session();
 
 		$this->data_collector->method( 'get_collected_data' )->willReturn( array() );
 		$verify_result = VerifyResult::create( FraudDecision::Block, 'resolved-id' );
