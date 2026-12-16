@@ -143,6 +143,15 @@ class ShortcodeCheckoutProtector {
 	 * order creation. Adding an error to $errors prevents order creation entirely,
 	 * avoiding orphan orders.
 	 *
+	 * A cart that needs no payment, such as a free one, is not verified: WooCommerce
+	 * completes its order without running a gateway, so there is no payment attempt.
+	 * The cart's needs_payment() is the check core's checkout validation makes just
+	 * before this hook. When core later processes the order, it asks the order's
+	 * needs_payment() through the `woocommerce_cart_needs_payment` filter instead.
+	 * The two differ only for an extension that makes a free order need payment
+	 * through `woocommerce_order_needs_payment` alone; such a checkout is not
+	 * verified. WooCommerce Subscriptions filters both.
+	 *
 	 * Fail-open: If session_id is empty, verify is still called (Blackbox/server
 	 * decides). SessionVerifier handles all internal errors and returns ALLOW.
 	 *
@@ -162,6 +171,14 @@ class ShortcodeCheckoutProtector {
 
 		// Core only updates the totals for this submission, using the same value, and creates no order.
 		if ( ! empty( $posted_data['woocommerce_checkout_update_totals'] ) ) {
+			return;
+		}
+
+		// The check core's checkout validation makes before this hook; see the docblock for how it can differ later.
+		$cart = WC()->cart;
+		if ( $cart instanceof \WC_Cart && ! $cart->needs_payment() ) {
+			// Verification would have replaced it; otherwise the order would get an earlier attempt's ID.
+			$this->session_verifier->clear_session_id_from_session();
 			return;
 		}
 

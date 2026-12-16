@@ -14,6 +14,11 @@ use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
 use Automattic\WooCommerce\FraudProtection\BlockedSessionMessage;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\BlocksCheckoutProtector;
 use Automattic\WooCommerce\FraudProtection\SessionVerifier;
+use Automattic\WooCommerce\FraudProtection\SessionIdNormalizer;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ApiClient;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\PaymentDataResolver;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionDataCollector;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionIdError;
 use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
 use Automattic\WooCommerce\FraudProtection\Tests\FraudProtectionUnitTestCase;
@@ -486,6 +491,209 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 			'The order-pay route should verify once with the submitted session ID: ' . wp_json_encode( $response->get_data() )
 		);
 		$this->assertSame( 403, $response->get_status(), 'A Block decision should stop the payment' );
+	}
+
+	/**
+	 * @testdox A Store API checkout is verified only when its order needs payment.
+	 * @dataProvider store_api_checkout_payment_provider
+	 *
+	 * @param string $price                  Price of the virtual product in the cart.
+	 * @param string $extension_payment      How an extension makes a free cart need payment: 'none', 'always', or 'later_callback' (the order needs payment only after a later callback on the hook, as with WooCommerce Subscriptions' free trials).
+	 * @param int    $expected_verifications How many times the session should be verified.
+	 * @param int    $expected_status        Expected response status, with a Block decision.
+	 */
+	public function test_store_api_checkout_verifies_only_orders_that_need_payment( string $price, string $extension_payment, int $expected_verifications, int $expected_status ): void {
+		global $wp_rest_server;
+
+		$product = \WC_Helper_Product::create_simple_product(
+			true,
+			array(
+				'regular_price' => $price,
+				'price'         => $price,
+				'virtual'       => true,
+			)
+		);
+		wc_empty_cart();
+		WC()->cart->add_to_cart( $product->get_id() );
+
+		$verifications = 0;
+		$this->session_verifier
+			->method( 'verify_session' )
+			->willReturnCallback(
+				function () use ( &$verifications ): FraudDecision {
+					++$verifications;
+					return FraudDecision::Block;
+				}
+			);
+
+		$bacs_settings = get_option( 'woocommerce_bacs_settings', null );
+		update_option( 'woocommerce_bacs_settings', array( 'enabled' => 'yes' ) );
+		WC()->payment_gateways()->init();
+
+		// WooCommerce Subscriptions answers the cart from its recurring carts, but the order only
+		// once it has created the subscriptions, at priority 100 on the hook where the protector verifies.
+		$subscriptions_created = false;
+		$create_subscriptions  = function () use ( &$subscriptions_created ): void {
+			$subscriptions_created = true;
+		};
+		$order_needs_payment   = function ( $needs_payment ) use ( $extension_payment, &$subscriptions_created ) {
+			return 'always' === $extension_payment || $subscriptions_created ? true : $needs_payment;
+		};
+		if ( 'none' !== $extension_payment ) {
+			add_filter( 'woocommerce_cart_needs_payment', '__return_true' );
+			add_filter( 'woocommerce_order_needs_payment', $order_needs_payment );
+			add_action( 'woocommerce_store_api_checkout_order_processed', $create_subscriptions, 100 );
+		}
+
+		$this->sut->register();
+		add_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+		// Build the routes again so they use the registered extension schema.
+		$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+
+		$body = array(
+			'billing_address' => array(
+				'first_name' => 'Test',
+				'last_name'  => 'Shopper',
+				'address_1'  => '1 Main St',
+				'city'       => 'New York',
+				'state'      => 'NY',
+				'postcode'   => '10012',
+				'country'    => 'US',
+				'phone'      => '5555550100',
+				'email'      => 'shopper@example.com',
+			),
+			'extensions'      => array(
+				'woocommerce/fraud-protection' => array( 'blackbox_session_id' => 'session-checkout' ),
+			),
+		);
+		if ( '0' !== $price || 'none' !== $extension_payment ) {
+			$body['payment_method'] = 'bacs';
+		}
+
+		try {
+			$request = new \WP_REST_Request( 'POST', '/wc/store/v1/checkout' );
+			$request->set_header( 'Content-Type', 'application/json' );
+			$request->set_body( (string) wp_json_encode( $body ) );
+
+			$response = rest_get_server()->dispatch( $request );
+		} finally {
+			remove_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+			remove_filter( 'woocommerce_cart_needs_payment', '__return_true' );
+			remove_filter( 'woocommerce_order_needs_payment', $order_needs_payment );
+			remove_action( 'woocommerce_store_api_checkout_order_processed', $create_subscriptions, 100 );
+			if ( null === $bacs_settings ) {
+				delete_option( 'woocommerce_bacs_settings' );
+			} else {
+				update_option( 'woocommerce_bacs_settings', $bacs_settings );
+			}
+			WC()->payment_gateways()->init();
+			remove_action( 'woocommerce_store_api_checkout_update_order_from_request', array( $this->sut, 'extract_request_data' ), 10 );
+			remove_action( 'woocommerce_store_api_checkout_order_processed', array( $this->sut, 'verify_and_block' ) );
+			$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+			wc_empty_cart();
+			$product->delete( true );
+		}
+
+		$this->assertSame( $expected_verifications, $verifications, 'Unexpected number of verifications: ' . wp_json_encode( $response->get_data() ) );
+		$this->assertSame( $expected_status, $response->get_status(), 'Unexpected response: ' . wp_json_encode( $response->get_data() ) );
+	}
+
+	/**
+	 * @testdox A Store API checkout that needs no payment removes an earlier attempt's session ID from the draft order it reuses.
+	 */
+	public function test_free_store_api_checkout_clears_session_id_of_reused_draft_order(): void {
+		global $wp_rest_server;
+
+		$api_client = $this->createMock( ApiClient::class );
+		$api_client->expects( $this->never() )->method( 'verify' );
+		$session_verifier = new SessionVerifier();
+		$session_verifier->init(
+			$this->createMock( SessionDataCollector::class ),
+			$api_client,
+			$this->createMock( DecisionHandler::class ),
+			$this->createMock( PaymentDataResolver::class ),
+			new SessionIdNormalizer()
+		);
+		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler );
+
+		$product = \WC_Helper_Product::create_simple_product(
+			true,
+			array(
+				'regular_price' => '0',
+				'price'         => '0',
+				'virtual'       => true,
+			)
+		);
+		wc_empty_cart();
+		WC()->cart->add_to_cart( $product->get_id() );
+
+		// WooCommerce reuses the session's checkout draft whatever the cart holds now, such as
+		// the draft of a blocked paid attempt that was verified before a 100% coupon was applied.
+		$draft_order = \WC_Helper_Order::create_order( 0 );
+		$draft_order->set_status( 'checkout-draft' );
+		$draft_order->update_meta_data( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, 'earlier-session' );
+		$draft_order->save();
+		WC()->session->set( 'store_api_draft_order', $draft_order->get_id() );
+
+		$this->sut->register();
+		add_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+		// Build the routes again so they use the registered extension schema.
+		$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+
+		try {
+			$request = new \WP_REST_Request( 'POST', '/wc/store/v1/checkout' );
+			$request->set_header( 'Content-Type', 'application/json' );
+			$request->set_body(
+				(string) wp_json_encode(
+					array(
+						'billing_address' => array(
+							'first_name' => 'Test',
+							'last_name'  => 'Shopper',
+							'address_1'  => '1 Main St',
+							'city'       => 'New York',
+							'state'      => 'NY',
+							'postcode'   => '10012',
+							'country'    => 'US',
+							'phone'      => '5555550100',
+							'email'      => 'shopper@example.com',
+						),
+						'extensions'      => array(
+							'woocommerce/fraud-protection' => array( 'blackbox_session_id' => 'session-checkout' ),
+						),
+					)
+				)
+			);
+
+			$response = rest_get_server()->dispatch( $request );
+		} finally {
+			remove_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+			remove_action( 'woocommerce_store_api_checkout_update_order_from_request', array( $this->sut, 'extract_request_data' ), 10 );
+			remove_action( 'woocommerce_store_api_checkout_order_processed', array( $this->sut, 'verify_and_block' ) );
+			$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+			WC()->session->set( 'store_api_draft_order', null );
+			wc_empty_cart();
+			$product->delete( true );
+		}
+
+		$this->assertSame( 200, $response->get_status(), 'Unexpected response: ' . wp_json_encode( $response->get_data() ) );
+		$this->assertSame( $draft_order->get_id(), $response->get_data()['order_id'] ?? null, 'The checkout should reuse the draft order' );
+		$order = wc_get_order( $draft_order->get_id() );
+		$this->assertInstanceOf( \WC_Order::class, $order );
+		$this->assertSame( '', $order->get_meta( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY ), 'The free order should not keep the earlier session ID' );
+	}
+
+	/**
+	 * Store API checkout carts, by whether their order needs payment.
+	 *
+	 * @return array<string, array{string, string, int, int}>
+	 */
+	public function store_api_checkout_payment_provider(): array {
+		return array(
+			'free cart'                    => array( '0', 'none', 0, 200 ),
+			'paid cart'                    => array( '10', 'none', 1, 403 ),
+			'free cart that needs payment' => array( '0', 'always', 1, 403 ),
+			'free trial whose order needs payment only later on' => array( '0', 'later_callback', 1, 403 ),
+		);
 	}
 
 	/**
@@ -1038,6 +1246,7 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	private function create_mock_order( int $order_id ): \WC_Order {
 		$order = $this->createMock( \WC_Order::class );
 		$order->method( 'get_id' )->willReturn( $order_id );
+		$order->method( 'needs_payment' )->willReturn( true );
 		return $order;
 	}
 
