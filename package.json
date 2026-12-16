@@ -63,7 +63,7 @@
 		"@wordpress/dataviews": "10.1.7",
 		"@wordpress/date": "^5.55.0",
 		"@wordpress/element": "^8.6.0",
-		"@wordpress/env": "11.14.0",
+		"@wordpress/env": "12.3.0",
 		"@wordpress/i18n": "^6.27.0",
 		"@wordpress/icons": "11.0.1",
 		"@wordpress/jest-preset-default": "^14.1.0",
