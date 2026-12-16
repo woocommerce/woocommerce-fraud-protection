@@ -95,6 +95,9 @@
 		]
 	},
 	"overrides": {
+		"copy-webpack-plugin": {
+			"serialize-javascript": "^7.0.3"
+		},
 		"faye-websocket": {
 			"websocket-driver": "^0.8.0"
 		},
@@ -104,6 +107,7 @@
 	},
 	"pnpm": {
 		"overrides": {
+			"copy-webpack-plugin>serialize-javascript": "^7.0.3",
 			"faye-websocket>websocket-driver": "^0.8.0",
 			"sockjs>websocket-driver": "^0.8.0"
 		}
