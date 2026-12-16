@@ -92,7 +92,7 @@ public function verify_session( mixed $session_id, string $source, int $order_id
 | `$order_id` | The order the attempt belongs to, or `0` when no order exists yet. With an order, the plugin stores the verification's session ID on it. |
 | `$request_data` | `payment_method`: the gateway ID. `payment_data`: a flat map of the gateway-specific fields, passed to `woocommerce_fraud_protection_resolved_payment_data` callbacks. The whole array is also passed to `woocommerce_fraud_protection_skip_session_verify` callbacks; `ClassicFormRequestData::build_request_data()` adds `billing_address` and `shipping_address` for classic forms. |
 
-The method returns `FraudDecision::Allow` or `FraudDecision::Block` and never throws: any error during verification returns `FraudDecision::Allow`, unless a merchant rule matched the request before the error, in which case the rule's action is returned. A decision supplied through `woocommerce_fraud_protection_skip_session_verify` is returned without verifying, unless a merchant rule matches the current request; the rule's action is then returned instead. Merchant rules, the `woocommerce_fraud_protection_automated_decision` filter and the automatic-protection setting are already applied to the returned decision.
+The method returns `FraudDecision::Allow` or `FraudDecision::Block` and never throws. A failure to resolve the payment data or to store the session ID doesn't end verification. An error that does end it returns `FraudDecision::Allow`, unless a merchant rule matched the request before the error, in which case the rule's action is returned. A decision supplied through `woocommerce_fraud_protection_skip_session_verify` is returned without verifying, unless a merchant rule matches the current request; the rule's action is then returned instead. Merchant rules, the `woocommerce_fraud_protection_automated_decision` filter and the automatic-protection setting are already applied to the returned decision.
 
 The plugin's own verifications pass these sources, which `woocommerce_fraud_protection_skip_session_verify` callbacks can match:
 
@@ -111,7 +111,7 @@ A gateway verifying its own requests uses [`GatewayRequestVerifier`](#gatewayreq
 public function last_verified_session_id(): string
 ```
 
-The session ID that the last `verify_session()` call resolved and stored, or an empty string when that call supplied a decision, failed open, or got no usable session ID. Key any record of the decision by this ID, not by the one the browser sent.
+The session ID that the last `verify_session()` call's completed verification resolved, or an empty string when that call supplied a decision, failed open, or got no usable session ID. It's returned also when storing the session ID in the WooCommerce session or on the order failed. Key any record of the decision by this ID, not by the one the browser sent.
 
 ### GatewayRequestVerifier
 

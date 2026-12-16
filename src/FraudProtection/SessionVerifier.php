@@ -25,9 +25,11 @@ defined( 'ABSPATH' ) || exit;
  * verification sequence, and only handles the context-specific response
  * to the returned decision (e.g. throw RouteException, add wc_notice).
  *
- * Fail-open: verify_session() never throws. All internal errors (payment
- * data resolution, API call, decision handler) result in an ALLOW decision,
- * unless a merchant rule matched before the error: its action then applies.
+ * Fail-open: verify_session() never throws. A failure to resolve the payment
+ * data or to store the session ID is logged and verification continues. An
+ * error that ends verification (collecting data, API call, decision handler)
+ * results in an ALLOW decision, unless a merchant rule matched before the
+ * error: its action then applies.
  *
  * Resolve it from the WooCommerce container with
  * `wc_get_container()->get( SessionVerifier::class )` rather than constructing it:
@@ -186,8 +188,8 @@ class SessionVerifier {
 	 * Resolves payment data, collects session/order data, calls the Blackbox
 	 * verify API, and applies the decision.
 	 *
-	 * Fail-open: Never throws. Returns ALLOW on any internal error, or the
-	 * action of a merchant rule that matched before the error.
+	 * Fail-open: Never throws. An error that ends verification returns ALLOW,
+	 * or the action of a merchant rule that matched before the error.
 	 *
 	 * @param mixed  $session_id   The submitted Blackbox session ID.
 	 * @param string $source       Stable application-defined ASCII caller identifier, capped at 32 characters.

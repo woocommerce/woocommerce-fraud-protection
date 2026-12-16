@@ -242,7 +242,7 @@ Step by step:
 7. **Store the session ID.** The session ID the service returns is saved in the WooCommerce session and, when the order exists, in the order meta `_wc_fraud_protection_session_id`. Later reports use it to tie the order to the attempt. A failure here is logged and doesn't stop the verification.
 8. **Apply the decision.** See the next section.
 
-An unexpected error after step 5 ends the verification with the action of the merchant rule that matched, when there is one, and with `Allow` otherwise. A merchant block rule is never dropped because a later step failed.
+Any other unexpected error after step 5 ends the verification with the action of the merchant rule that matched, when there is one, and with `Allow` otherwise. A merchant block rule is never dropped because a later step failed.
 
 ## From verdict to decision
 
