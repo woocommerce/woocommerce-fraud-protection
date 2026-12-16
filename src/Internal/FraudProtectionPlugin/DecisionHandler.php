@@ -291,7 +291,9 @@ class DecisionHandler {
 	 * Apply the merchant rules to a decision supplied for an earlier verification of the same attempt.
 	 *
 	 * A matching rule decides the outcome as it does in {@see apply_decision()}, with the supplied
-	 * decision as the one received, and is recorded in the sessions log.
+	 * decision as the one received, and is recorded in the sessions log. An error after a rule
+	 * matched is logged and still returns the rule's action; an error while evaluating the rules
+	 * propagates to the caller.
 	 *
 	 * @param FraudDecision        $supplied_decision The supplied decision.
 	 * @param string               $session_id        The response-backed session ID of the earlier verification, or an empty string.
@@ -304,7 +306,29 @@ class DecisionHandler {
 			return null;
 		}
 
-		return $this->apply_matched_rule( VerifyResult::create( $supplied_decision, $session_id ), $session_data, $matched_rule );
+		try {
+			return $this->apply_matched_rule( VerifyResult::create( $supplied_decision, $session_id ), $session_data, $matched_rule );
+		} catch ( \Throwable $e ) {
+			// Built here rather than through get_log_context(), which may be what failed.
+			FraudProtectionController::log(
+				'error',
+				'Applying a merchant rule to a supplied decision failed, applying the matched merchant rule',
+				array(
+					'event_source'      => is_string( $session_data['source'] ?? null ) ? $session_data['source'] : 'unknown',
+					'session_id'        => $session_id,
+					'matched_rule_id'   => $matched_rule->id,
+					'final_decision'    => $matched_rule->action->value,
+					'decision_received' => $supplied_decision->value,
+					'exception_class'   => $e::class,
+					'exception_message' => $e->getMessage(),
+					'exception_file'    => $e->getFile(),
+					'exception_line'    => $e->getLine(),
+				),
+				true
+			);
+
+			return $matched_rule->action;
+		}
 	}
 
 	/**
@@ -339,8 +363,9 @@ class DecisionHandler {
 			 * Fires when a merchant rule has decided the session outcome.
 			 *
 			 * It does not fire when verification fails with an unexpected error after
-			 * the rule matched: the rule's action is still enforced, but this action
-			 * and the recorded attempt are skipped.
+			 * the rule matched, including a rule that supersedes a supplied decision:
+			 * the rule's action is still enforced, but this action and the recorded
+			 * attempt are skipped.
 			 *
 			 * @since 0.1.6
 			 * @since 0.4.0 Also fires when a rule supersedes a decision supplied through `woocommerce_fraud_protection_skip_session_verify`.

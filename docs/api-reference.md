@@ -92,7 +92,7 @@ public function verify_session( mixed $session_id, string $source, int $order_id
 | `$order_id` | The order the attempt belongs to, or `0` when no order exists yet. With an order, the plugin stores the verification's session ID on it. |
 | `$request_data` | `payment_method`: the gateway ID. `payment_data`: a flat map of the gateway-specific fields, passed to `woocommerce_fraud_protection_resolved_payment_data` callbacks. The whole array is also passed to `woocommerce_fraud_protection_skip_session_verify` callbacks; `ClassicFormRequestData::build_request_data()` adds `billing_address` and `shipping_address` for classic forms. |
 
-The method returns `FraudDecision::Allow` or `FraudDecision::Block` and never throws. A failure to resolve the payment data or to store the session ID doesn't end verification. An error that does end it returns `FraudDecision::Allow`, unless a merchant rule matched the request before the error, in which case the rule's action is returned. A decision supplied through `woocommerce_fraud_protection_skip_session_verify` is returned without verifying, unless a merchant rule matches the current request; the rule's action is then returned instead. Merchant rules, the `woocommerce_fraud_protection_automated_decision` filter and the automatic-protection setting are already applied to the returned decision.
+The method returns `FraudDecision::Allow` or `FraudDecision::Block` and never throws. A failure to resolve the payment data or to store the session ID doesn't end verification. An error that does end it returns `FraudDecision::Allow`, unless a merchant rule matched the request before the error, in which case the rule's action is returned. A decision supplied through `woocommerce_fraud_protection_skip_session_verify` is returned without verifying, unless a merchant rule matches the current request; the rule's action is then returned instead. An error before the rules can be checked keeps the supplied decision. Merchant rules, the `woocommerce_fraud_protection_automated_decision` filter and the automatic-protection setting are already applied to the returned decision.
 
 The plugin's own verifications pass these sources, which `woocommerce_fraud_protection_skip_session_verify` callbacks can match:
 
@@ -587,7 +587,7 @@ do_action( 'woocommerce_fraud_protection_rule_applied', int $rule_id, FraudDecis
 
 `$applied_decision` is the rule's action, which is enforced; `$received_decision` is the automated or supplied decision it replaced; `$session_data` has the same shape as in `woocommerce_fraud_protection_automated_decision`. A callback that throws is logged and does not change the decision.
 
-The action doesn't fire when verification fails with an unexpected error after a rule matched: `SessionVerifier::verify_session()` still returns the rule's action, but the attempt isn't recorded. Don't treat the action as a complete record of rule outcomes.
+The action doesn't fire when verification fails with an unexpected error after a rule matched, including a rule that replaces a supplied decision: `SessionVerifier::verify_session()` still returns the rule's action, but the attempt isn't recorded. Don't treat the action as a complete record of rule outcomes.
 
 ```php
 add_action(

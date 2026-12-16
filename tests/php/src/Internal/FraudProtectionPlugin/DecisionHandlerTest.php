@@ -899,4 +899,45 @@ class DecisionHandlerTest extends FraudProtectionUnitTestCase {
 		$this->assertNull( $this->sut->apply_rules_to_supplied_decision( FraudDecision::Block, 'earlier-session', array( 'source' => 'blocks_checkout' ) ) );
 		$this->assertFalse( $action_fired );
 	}
+
+	/**
+	 * @testdox A rule that matches the current request still replaces a supplied decision when applying the rule throws, and the error is logged and forwarded.
+	 */
+	public function test_matching_rule_replaces_a_supplied_decision_when_applying_it_throws(): void {
+		$this->spy_on_controller_logging();
+		$this->rule_evaluator->method( 'evaluate_for_session' )->willReturn( $this->a_matching_rule( FraudDecision::Block ) );
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->willThrowException( new \RuntimeException( 'Recorder exploded' ) );
+
+		$result = $this->sut->apply_rules_to_supplied_decision( FraudDecision::Allow, 'earlier-session', array( 'source' => 'blocks_checkout' ) );
+
+		$this->assertSame( FraudDecision::Block, $result );
+		$this->assertLogged(
+			'error',
+			'Applying a merchant rule to a supplied decision failed, applying the matched merchant rule',
+			array(
+				'event_source'      => 'blocks_checkout',
+				'session_id'        => 'earlier-session',
+				'matched_rule_id'   => 7,
+				'final_decision'    => 'block',
+				'decision_received' => 'allow',
+				'exception_class'   => \RuntimeException::class,
+			),
+			true
+		);
+	}
+
+	/**
+	 * @testdox An error while evaluating the rules for a supplied decision is left to the caller.
+	 */
+	public function test_rule_evaluation_error_for_a_supplied_decision_propagates(): void {
+		$this->rule_evaluator->method( 'evaluate_for_session' )->willThrowException( new \RuntimeException( 'Rule store exploded' ) );
+		$this->event_recorder->expects( $this->never() )->method( 'record_decision' );
+
+		$this->expectException( \RuntimeException::class );
+
+		$this->sut->apply_rules_to_supplied_decision( FraudDecision::Block, 'earlier-session', array( 'source' => 'blocks_checkout' ) );
+	}
 }

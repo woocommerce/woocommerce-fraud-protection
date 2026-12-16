@@ -414,7 +414,8 @@ class SessionVerifier {
 	 * final details existed, such as a payment request sent from the cart before the shopper
 	 * entered a billing email. A rule that matches the current details takes priority, as it
 	 * does over a new decision, and is recorded with the supplied decision as the one received.
-	 * Errors keep the supplied decision.
+	 * An error before a rule matched keeps the supplied decision; once a rule matched, the decision
+	 * handler returns its action even if applying it fails.
 	 *
 	 * @param FraudDecision $supplied_decision The supplied decision.
 	 * @param string        $session_id        The response-backed session ID of the earlier verification, or an empty string.

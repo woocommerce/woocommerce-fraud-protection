@@ -1415,6 +1415,26 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox verify_session() applies a merchant rule that matches the current request instead of a supplied decision when applying the rule throws.
+	 */
+	public function test_verify_session_applies_a_matching_rule_instead_of_a_supplied_decision_when_applying_it_throws(): void {
+		$event_recorder = $this->createMock( SessionEventRecorder::class );
+		$event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->willThrowException( new \RuntimeException( 'Recorder exploded' ) );
+		$this->use_real_decision_handler( $this->matching_rule(), $event_recorder );
+		add_filter(
+			'woocommerce_fraud_protection_skip_session_verify',
+			fn() => new SuppliedDecision( FraudDecision::Allow, 'response-session-id' )
+		);
+		$this->data_collector->method( 'get_collected_data' )->willReturn( array() );
+		$this->api_client->expects( $this->never() )->method( 'verify' );
+
+		$this->assertSame( FraudDecision::Block, $this->sut->verify_session( 'test-session', 'blocks_checkout' ) );
+	}
+
+	/**
 	 * @testdox verify_session() keeps a supplied decision when no merchant rule matches.
 	 */
 	public function test_verify_session_keeps_a_supplied_decision_without_a_matching_rule(): void {
