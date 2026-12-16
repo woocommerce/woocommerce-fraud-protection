@@ -221,11 +221,14 @@ flowchart TD
     F --> G["Call the service<br/>(ApiClient::verify)"]
     G -- "verdict, or a synthetic Allow<br/>when the call fails" --> H["Store the session ID<br/>(WooCommerce session, order meta)"]
     H --> I["Apply the decision<br/>(DecisionHandler::apply_decision)"]
+    H -. "throws (logged)" .-> I
     I --> R2["Return Allow or Block"]
     D -. "throws" .-> E
     E -. "throws" .-> X["Return Allow<br/>(fail open, logged)"]
-    G -. "throws" .-> X
-    I -. "throws" .-> X
+    G -. "throws" .-> Y{"A merchant rule<br/>matched?"}
+    I -. "throws" .-> Y
+    Y -- yes --> X2["Return the rule's action<br/>(logged)"]
+    Y -- no --> X
 ```
 
 Step by step:
@@ -236,8 +239,10 @@ Step by step:
 4. **Collect the context.** `SessionDataCollector` gathers the store and plugin versions, the shopper's session, the customer and their addresses, the order or cart, and the events the trackers recorded. When there's no session ID, the verifier adds the reason.
 5. **Match merchant rules.** Before calling the service, the plugin finds the first active merchant rule that matches the attempt. The service is still called, so the attempt is recorded with the service's verdict too.
 6. **Call the service.** `ApiClient::verify()` sends the context to the service through a signed Jetpack Connection request, with a 3-second timeout. Transport errors, timeouts, error statuses, unreadable responses and missing or unknown decisions all become a synthetic `Allow`, which still goes through step 8. The one exception is HTTP 413, which means the service rejected the request itself: it becomes a synthetic `Block`, and it too goes through step 8. So a matching merchant block rule is enforced even when the service can't be reached. When a rule matches, the attempt is recorded with the rule's trigger (`allow_rule` or `block_rule`); the `verify_error` and `request_rejected` triggers are used only when no rule matched.
-7. **Store the session ID.** The session ID the service returns is saved in the WooCommerce session and, when the order exists, in the order meta `_wc_fraud_protection_session_id`. Later reports use it to tie the order to the attempt.
+7. **Store the session ID.** The session ID the service returns is saved in the WooCommerce session and, when the order exists, in the order meta `_wc_fraud_protection_session_id`. Later reports use it to tie the order to the attempt. A failure here is logged and doesn't stop the verification.
 8. **Apply the decision.** See the next section.
+
+An unexpected error after step 5 ends the verification with the action of the merchant rule that matched, when there is one, and with `Allow` otherwise. A merchant block rule is never dropped because a later step failed.
 
 ## From verdict to decision
 

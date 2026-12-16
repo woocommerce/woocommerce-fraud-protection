@@ -1,5 +1,8 @@
 *** WooCommerce Fraud Protection Changelog ***
 
+YYYY-xx-xx - version 0.4.1
+* Fixed - A matching custom block rule is now enforced when an unexpected error occurs later in the analysis of the payment attempt, such as a failure to save the order, instead of the attempt being allowed.
+
 2026-12-14 - version 0.4.0
 * Fixed - WP Rocket and NitroPack no longer delay the fraud protection scripts or save their own copy of them, so sites with these plugins always load the current scripts.
 * Dev - The new `woocommerce_fraud_protection_script_attributes` filter sets the attributes on the tags of the fraud protection scripts, for example to exclude them from the script optimization of other caching plugins.

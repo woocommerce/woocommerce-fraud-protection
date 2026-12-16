@@ -26,7 +26,8 @@ defined( 'ABSPATH' ) || exit;
  * to the returned decision (e.g. throw RouteException, add wc_notice).
  *
  * Fail-open: verify_session() never throws. All internal errors (payment
- * data resolution, API call, decision handler) result in an ALLOW decision.
+ * data resolution, API call, decision handler) result in an ALLOW decision,
+ * unless a merchant rule matched before the error: its action then applies.
  *
  * Resolve it from the WooCommerce container with
  * `wc_get_container()->get( SessionVerifier::class )` rather than constructing it:
@@ -185,7 +186,8 @@ class SessionVerifier {
 	 * Resolves payment data, collects session/order data, calls the Blackbox
 	 * verify API, and applies the decision.
 	 *
-	 * Fail-open: Never throws. Returns ALLOW on any internal error.
+	 * Fail-open: Never throws. Returns ALLOW on any internal error, or the
+	 * action of a merchant rule that matched before the error.
 	 *
 	 * @param mixed  $session_id   The submitted Blackbox session ID.
 	 * @param string $source       Stable application-defined ASCII caller identifier, capped at 32 characters.
@@ -338,7 +340,9 @@ class SessionVerifier {
 			);
 		}
 
-		// Collect data, call API, apply decision (fail-open).
+		// Collect data, call API, apply decision (fail-open). A merchant rule
+		// that matched before an error still decides the attempt.
+		$matched_rule = null;
 		try {
 			$payload = $this->data_collector->get_collected_data( $order_id );
 
@@ -353,6 +357,7 @@ class SessionVerifier {
 			}
 
 			$verification = $this->decision_handler->prepare_verification( $payload );
+			$matched_rule = $verification['matched_rule'];
 			$payload      = array_merge( $payload, $verification['context'] );
 
 			$result = $this->api_client->verify( $normalized_session_id, $payload );
@@ -360,28 +365,41 @@ class SessionVerifier {
 			// Only a session ID returned by Blackbox becomes association state.
 			// Persist it before decision handling so an empty result clears current
 			// state even if a later handler fails open.
-			$this->update_session_id_association( $result->session_id, $order_id );
+			$this->update_session_id_association( $result->session_id, $order_id, $source );
 
-			$decision = $this->decision_handler->apply_decision( $result, $payload, $verification['matched_rule'] );
+			$decision = $this->decision_handler->apply_decision( $result, $payload, $matched_rule );
 
 			$this->last_verified_session_id = $result->session_id;
 		} catch ( \Throwable $e ) {
+			$log_context = array(
+				'event_source'      => $source,
+				'session_id'        => $normalized_session_id,
+				'order_id'          => $order_id,
+				'hook'              => 'session_verify',
+				'exception_class'   => $e::class,
+				'exception_message' => $e->getMessage(),
+				'exception_file'    => $e->getFile(),
+				'exception_line'    => $e->getLine(),
+			);
+
+			if ( is_null( $matched_rule ) ) {
+				FraudProtectionController::log( 'error', 'Session verification failed, allowing', $log_context, true );
+				return FraudDecision::Allow;
+			}
+
 			FraudProtectionController::log(
 				'error',
-				'Session verification failed, allowing',
-				array(
-					'event_source'      => $source,
-					'session_id'        => $normalized_session_id,
-					'order_id'          => $order_id,
-					'hook'              => 'session_verify',
-					'exception_class'   => $e::class,
-					'exception_message' => $e->getMessage(),
-					'exception_file'    => $e->getFile(),
-					'exception_line'    => $e->getLine(),
+				'Session verification failed, applying the matched merchant rule',
+				array_merge(
+					$log_context,
+					array(
+						'matched_rule_id' => $matched_rule->id,
+						'final_decision'  => $matched_rule->action->value,
+					)
 				),
 				true
 			);
-			return FraudDecision::Allow;
+			return $matched_rule->action;
 		}
 
 		return $decision;
@@ -433,8 +451,8 @@ class SessionVerifier {
 	/**
 	 * The effective session ID of the last completed verification.
 	 *
-	 * The ID the verification resolved and persisted — the one its outcome is
-	 * attached to. A caller recording a verification it asked for must key the
+	 * The ID the verification resolved, also when storing it failed — the one
+	 * its outcome is attached to. A caller recording a verification it asked for must key the
 	 * record by this ID, not by the one it sent.
 	 *
 	 * @since 0.1.6
@@ -452,14 +470,36 @@ class SessionVerifier {
 	 * pay-for-order). Always saves to WC session so the deferred hook
 	 * can pick it up for shortcode checkout.
 	 *
+	 * Fail-open: an error is logged and verification continues, since the
+	 * decision doesn't depend on the stored association.
+	 *
 	 * @param string $session_id The Blackbox session ID.
 	 * @param int    $order_id   The WooCommerce order ID (0 for pre-order flows).
+	 * @param string $source     The bounded verification source, for the log.
 	 */
-	private function update_session_id_association( string $session_id, int $order_id ): void {
-		$this->store_session_id_in_session( $session_id );
+	private function update_session_id_association( string $session_id, int $order_id, string $source ): void {
+		try {
+			$this->store_session_id_in_session( $session_id );
 
-		if ( $order_id > 0 ) {
-			$this->store_session_id_in_order( $session_id, $order_id );
+			if ( $order_id > 0 ) {
+				$this->store_session_id_in_order( $session_id, $order_id );
+			}
+		} catch ( \Throwable $e ) {
+			FraudProtectionController::log(
+				'error',
+				'Storing the verified session ID failed; continuing verification',
+				array(
+					'event_source'      => $source,
+					'session_id'        => $session_id,
+					'order_id'          => $order_id,
+					'hook'              => 'session_id_association',
+					'exception_class'   => $e::class,
+					'exception_message' => $e->getMessage(),
+					'exception_file'    => $e->getFile(),
+					'exception_line'    => $e->getLine(),
+				),
+				true
+			);
 		}
 	}
 

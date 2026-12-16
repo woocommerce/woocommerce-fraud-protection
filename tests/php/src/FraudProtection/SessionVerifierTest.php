@@ -90,6 +90,13 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 	private array $prepared_verification;
 
 	/**
+	 * The WooCommerce session that use_throwing_wc_session() replaced, restored in tearDown().
+	 *
+	 * @var ?\WC_Session
+	 */
+	private ?\WC_Session $original_wc_session = null;
+
+	/**
 	 * Set up test fixtures.
 	 */
 	public function setUp(): void {
@@ -123,6 +130,10 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 	 * Tear down test fixtures.
 	 */
 	public function tearDown(): void {
+		if ( $this->original_wc_session ) {
+			WC()->session              = $this->original_wc_session;
+			$this->original_wc_session = null;
+		}
 		if ( WC()->session ) {
 			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
 		}
@@ -788,6 +799,106 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( '', wc_get_order( $order->get_id() )->get_meta( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY ) );
 		$this->assertSame( '', $this->sut->last_verified_session_id() );
 		$this->assertLogged( 'error', 'Session verification failed, allowing' );
+	}
+
+	/**
+	 * @testdox verify_session() returns the action of a matched merchant rule when applying it throws.
+	 */
+	public function test_verify_session_applies_a_matched_rule_when_deciding_throws(): void {
+		$this->spy_on_controller_logging();
+		$event_recorder = $this->createMock( SessionEventRecorder::class );
+		$event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->willThrowException( new \RuntimeException( 'Recorder exploded' ) );
+		$this->use_real_decision_handler( $this->block_rule(), $event_recorder );
+
+		$this->data_collector->method( 'get_collected_data' )->willReturn( array() );
+		$this->api_client->method( 'verify' )->willReturn( VerifyResult::create( FraudDecision::Allow, 'resolved-id' ) );
+
+		$this->assertSame( FraudDecision::Block, $this->sut->verify_session( 'test-session', 'blocks_checkout' ) );
+		$this->assertSame( '', $this->sut->last_verified_session_id() );
+		$this->assertLogged(
+			'error',
+			'Session verification failed, applying the matched merchant rule',
+			array(
+				'event_source'    => 'blocks_checkout',
+				'session_id'      => 'test-session',
+				'hook'            => 'session_verify',
+				'matched_rule_id' => 7,
+				'final_decision'  => 'block',
+				'exception_class' => \RuntimeException::class,
+			),
+			true
+		);
+	}
+
+	/**
+	 * @testdox verify_session() returns the action of a matched merchant rule when the API client throws.
+	 */
+	public function test_verify_session_applies_a_matched_rule_when_api_throws(): void {
+		$this->spy_on_controller_logging();
+		$this->use_real_decision_handler( $this->block_rule() );
+
+		$this->data_collector->method( 'get_collected_data' )->willReturn( array() );
+		$this->api_client->method( 'verify' )->willThrowException( new \RuntimeException( 'API call failed' ) );
+
+		$this->assertSame( FraudDecision::Block, $this->sut->verify_session( 'test-session', 'blocks_checkout' ) );
+		$this->assertLogged( 'error', 'Session verification failed, applying the matched merchant rule' );
+	}
+
+	/**
+	 * @testdox verify_session() applies and records a matched merchant rule when storing the session ID throws.
+	 */
+	public function test_verify_session_applies_a_matched_rule_when_storing_the_session_id_throws(): void {
+		$this->spy_on_controller_logging();
+		$this->use_throwing_wc_session();
+		$rule           = $this->block_rule();
+		$event_recorder = $this->createMock( SessionEventRecorder::class );
+		$event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( VerifyResult::create( FraudDecision::Allow, 'resolved-id' ), FraudDecision::Block, $this->anything(), $rule );
+		$this->use_real_decision_handler( $rule, $event_recorder );
+
+		$this->data_collector->method( 'get_collected_data' )->willReturn( array() );
+		$this->api_client->method( 'verify' )->willReturn( VerifyResult::create( FraudDecision::Allow, 'resolved-id' ) );
+
+		$this->assertSame( FraudDecision::Block, $this->sut->verify_session( 'test-session', 'blocks_checkout' ) );
+		$this->assertLogged( 'info', 'Merchant rule 7 decided the session: "block" (received decision was "allow").' );
+	}
+
+	/**
+	 * @testdox verify_session() applies the service decision when storing the session ID throws and no merchant rule matched.
+	 */
+	public function test_verify_session_continues_when_storing_the_session_id_throws(): void {
+		$this->spy_on_controller_logging();
+		$this->use_throwing_wc_session();
+		$order = \WC_Helper_Order::create_order();
+
+		$this->data_collector->method( 'get_collected_data' )->willReturn( array() );
+		$verify_result = VerifyResult::create( FraudDecision::Block, 'resolved-id' );
+		$this->api_client->method( 'verify' )->willReturn( $verify_result );
+		$this->decision_handler
+			->expects( $this->once() )
+			->method( 'apply_decision' )
+			->with( $verify_result, $this->anything(), null )
+			->willReturn( FraudDecision::Block );
+
+		$this->assertSame( FraudDecision::Block, $this->sut->verify_session( 'test-session', 'blocks_checkout', $order->get_id() ) );
+		$this->assertSame( 'resolved-id', $this->sut->last_verified_session_id() );
+		$this->assertLogged(
+			'error',
+			'Storing the verified session ID failed; continuing verification',
+			array(
+				'event_source'    => 'blocks_checkout',
+				'session_id'      => 'resolved-id',
+				'order_id'        => $order->get_id(),
+				'hook'            => 'session_id_association',
+				'exception_class' => \RuntimeException::class,
+			),
+			true
+		);
 	}
 
 	/*
@@ -1620,6 +1731,37 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 
 		$this->assertSame( FraudDecision::Allow, $this->sut->verify_session( 'another-id', 'blocks_checkout' ) );
 		$this->assertSame( '', $this->sut->last_verified_session_id() );
+	}
+
+	/**
+	 * Get an active merchant block rule with id 7.
+	 *
+	 * @return Rule
+	 */
+	private function block_rule(): Rule {
+		return Rule::from_row(
+			array(
+				'id'         => 7,
+				'action'     => FraudDecision::Block->value,
+				'status'     => 'active',
+				'position'   => 1,
+				'conditions' => '{"field":"email","operator":"equals","value":"someone@example.com"}',
+				'created_at' => '2026-09-09 00:00:00',
+			)
+		);
+	}
+
+	/**
+	 * Replace the WooCommerce session with one that throws when a value is stored.
+	 *
+	 * The original session is restored in tearDown().
+	 */
+	private function use_throwing_wc_session(): void {
+		$this->original_wc_session = WC()->session;
+
+		$session = $this->createMock( \WC_Session::class );
+		$session->method( 'set' )->willThrowException( new \RuntimeException( 'Session storage exploded' ) );
+		WC()->session = $session;
 	}
 
 	/**
