@@ -162,10 +162,10 @@ Every hook the plugin attaches to, grouped by purpose, then the hooks it fires. 
 | `woocommerce_store_api_checkout_update_order_from_request` (5) | action | `KustomCompat` | Replace a session ID that an earlier Kustom attempt sent with `not_ready` |
 | `woocommerce_store_api_checkout_update_order_from_request` | action | `BlocksCheckoutProtector` | Keep the Store API request data for this request |
 | `woocommerce_store_api_checkout_order_processed` (5) | action | `KustomCompat` | Record the session ID of a Kustom order as sent |
-| `woocommerce_store_api_checkout_order_processed` | action | `BlocksCheckoutProtector` | Verify; throw `RouteException` on a block |
+| `woocommerce_store_api_checkout_order_processed` | action | `BlocksCheckoutProtector` | Verify an order or cart that needs payment; throw `RouteException` on a block |
 | `woocommerce_before_checkout_process` | action | `ShortcodeCheckoutProtector` | Attach the validator for this checkout |
 | `woocommerce_checkout_process` | action | `ShortcodeCheckoutProtector` | Log validation that runs outside `WC_Checkout::process_checkout()`, which isn't verified |
-| `woocommerce_after_checkout_validation` (`PHP_INT_MAX`) | action | `ShortcodeCheckoutProtector` | Verify; add a [`WP_Error`](https://developer.wordpress.org/reference/classes/wp_error/) on a block |
+| `woocommerce_after_checkout_validation` (`PHP_INT_MAX`) | action | `ShortcodeCheckoutProtector` | Verify a cart that needs payment; add a [`WP_Error`](https://developer.wordpress.org/reference/classes/wp_error/) on a block |
 | `woocommerce_before_pay_action` | action | `PayForOrderProtector` | Verify; add an error notice on a block |
 | `woocommerce_add_payment_method_form_is_valid` | filter | `AddPaymentMethodProtector` | Verify; return `false` on a block |
 | `woocommerce_checkout_order_created` | action | `SessionVerifier` | Copy the session ID to the new classic-checkout order |

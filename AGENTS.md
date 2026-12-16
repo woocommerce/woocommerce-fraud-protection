@@ -97,7 +97,7 @@ A component that verified earlier in the same attempt must preserve and return t
 
 ### Trust plugin evidence
 
-A decision to omit verification must rely on evidence produced by this plugin, such as an in-request marker or a recorded scored session. Do not trust a query parameter, header, or form field that only claims the request is trusted.
+A decision to omit verification must rely on evidence produced by this plugin, such as an in-request marker or a recorded scored session. Do not trust a query parameter, header, or form field that only claims the request is trusted. A checkout that WooCommerce completes without payment, as its `needs_payment()` check on the cart or order decides, is not a payment attempt and is not verified.
 
 ### Protect private behavior
 
