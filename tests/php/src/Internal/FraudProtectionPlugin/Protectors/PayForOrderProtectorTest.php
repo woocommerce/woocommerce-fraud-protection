@@ -673,6 +673,12 @@ class PayForOrderProtectorTest extends FraudProtectionUnitTestCase {
 	 * @testdox verify_and_block() updates an existing list of used session IDs without changing the order passed to the hook.
 	 */
 	public function test_existing_used_session_ids_list_is_updated_without_changing_the_hook_order(): void {
+		// WooCommerce 11.4 gives each load of a cached order its own metadata
+		// entries, so an update can't change the order passed to the hook.
+		if ( version_compare( WC_VERSION, '11.4.0-dev', '>=' ) ) {
+			$this->markTestSkipped( 'Loads of an order do not share metadata entries in WooCommerce 11.4.0 or later, so a change to the hook order cannot happen.' );
+		}
+
 		// Loads of an order share metadata entries only through the orders
 		// cache, which WooCommerce uses with its order tables.
 		$this->set_order_tables_usage( true );

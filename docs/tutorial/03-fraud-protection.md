@@ -193,6 +193,8 @@ Why these hooks:
 
 On the classic checkout, the protector attaches its validator from `woocommerce_before_checkout_process`, which only `process_checkout()` fires. Other code fires the validation hooks to check the form before the real submission, such as PayPal's early validation or Mercado Pago's `?wc-ajax=mp_validate_checkout`. Verifying there would use up the session ID, and the checkout request that follows, with the same ID, would be verified with a used ID. So those requests aren't verified. When one fires `woocommerce_checkout_process`, the protector logs it locally, to show which request ran the hooks. It also skips a submission with `woocommerce_checkout_update_totals`, for which WooCommerce creates no order.
 
+Both checkout protectors skip a checkout that needs no payment, such as a free order. WooCommerce completes that order without running a gateway, so there is no payment attempt to verify. The classic protector asks the cart's [`needs_payment()`](https://woocommerce.github.io/code-reference/classes/WC-Cart.html#method_needs_payment), which WooCommerce checks just before the hook. When WooCommerce later processes the order, it asks the order's `needs_payment()` through the `woocommerce_cart_needs_payment` filter instead, so an extension that makes a free order need payment through `woocommerce_order_needs_payment` alone isn't verified on the classic checkout. WooCommerce's own checkout validation also skips the payment method check for that cart. Extensions change the answer through the `woocommerce_cart_needs_payment` and `woocommerce_order_needs_payment` filters. WooCommerce Subscriptions, for example, makes a free trial that keeps a payment method for renewals need payment, so that checkout is still verified. The block checkout protector skips only when neither the order's [`needs_payment()`](https://woocommerce.github.io/code-reference/classes/WC-Order.html#method_needs_payment) nor the cart's needs payment. WooCommerce asks the order right after the hook, but later callbacks on the same hook can still change that answer: Subscriptions creates the subscriptions that make a free trial's order need payment at priority 100. Its cart filter answers before that. The "Pay for order" form needs no check: WooCommerce runs `woocommerce_before_pay_action` only for an order that needs payment.
+
 Each protector:
 
 1. builds *request data*: the payment method (gateway ID), the gateway's own posted fields (`payment_data`), and the addresses;
@@ -221,11 +223,14 @@ flowchart TD
     F --> G["Call the service<br/>(ApiClient::verify)"]
     G -- "verdict, or a synthetic Allow<br/>when the call fails" --> H["Store the session ID<br/>(WooCommerce session, order meta)"]
     H --> I["Apply the decision<br/>(DecisionHandler::apply_decision)"]
+    H -. "throws (logged)" .-> I
     I --> R2["Return Allow or Block"]
     D -. "throws" .-> E
     E -. "throws" .-> X["Return Allow<br/>(fail open, logged)"]
-    G -. "throws" .-> X
-    I -. "throws" .-> X
+    G -. "throws" .-> Y{"A merchant rule<br/>matched?"}
+    I -. "throws" .-> Y
+    Y -- yes --> X2["Return the rule's action<br/>(logged)"]
+    Y -- no --> X
 ```
 
 Step by step:
@@ -236,8 +241,10 @@ Step by step:
 4. **Collect the context.** `SessionDataCollector` gathers the store and plugin versions, the shopper's session, the customer and their addresses, the order or cart, and the events the trackers recorded. When there's no session ID, the verifier adds the reason.
 5. **Match merchant rules.** Before calling the service, the plugin finds the first active merchant rule that matches the attempt. The service is still called, so the attempt is recorded with the service's verdict too.
 6. **Call the service.** `ApiClient::verify()` sends the context to the service through a signed Jetpack Connection request, with a 3-second timeout. Transport errors, timeouts, error statuses, unreadable responses and missing or unknown decisions all become a synthetic `Allow`, which still goes through step 8. The one exception is HTTP 413, which means the service rejected the request itself: it becomes a synthetic `Block`, and it too goes through step 8. So a matching merchant block rule is enforced even when the service can't be reached. When a rule matches, the attempt is recorded with the rule's trigger (`allow_rule` or `block_rule`); the `verify_error` and `request_rejected` triggers are used only when no rule matched.
-7. **Store the session ID.** The session ID the service returns is saved in the WooCommerce session and, when the order exists, in the order meta `_wc_fraud_protection_session_id`. Later reports use it to tie the order to the attempt.
+7. **Store the session ID.** The session ID the service returns is saved in the WooCommerce session and, when the order exists, in the order meta `_wc_fraud_protection_session_id`. Later reports use it to tie the order to the attempt. A failure here is logged and doesn't stop the verification.
 8. **Apply the decision.** See the next section.
+
+Any other unexpected error after step 5 ends the verification with the action of the merchant rule that matched, when there is one, and with `Allow` otherwise. A merchant block rule is never dropped because a later step failed.
 
 ## From verdict to decision
 
@@ -272,7 +279,7 @@ The order matters:
 
 - **The protector enforces it.** A `Block` stops the request; an `Allow` lets WooCommerce continue to the gateway.
 - **The attempt is recorded.** `SessionEventRecorder` writes a row to the `wc_fraud_protection_sessions` table: the decision received, the final status, the trigger (`blackbox`, `verify_error`, `request_rejected`, `allow_rule` or `block_rule`), and a few customer fields for the merchant's Payment activity list. A supplied decision skips the call and records nothing, unless a merchant rule replaced it (which can't happen when the decision was created with `$apply_merchant_rules` set to `false`), and nothing is recorded while the database schema isn't installed.
-- **The session ID follows the order.** For the classic checkout, the order doesn't exist yet at verification time, so the session ID waits in the WooCommerce session and `SessionVerifier::persist_session_id_to_order()` copies it to the order on `woocommerce_checkout_order_created`. A reused decision brings the session ID of the earlier verification to the order. For an order that a gateway creates from the cart and pays itself, without a WooCommerce submission, the gateway links it with `GatewayRequestVerifier::store_session_id_on_order()`; the PayPal Payments compatibility layer does this for the orders that PayPal Payments places straight from its buttons.
+- **The session ID follows the order.** For the classic checkout, the order doesn't exist yet at verification time, so the session ID waits in the WooCommerce session and `SessionVerifier::persist_session_id_to_order()` copies it to the order on `woocommerce_checkout_order_created`. A reused decision brings the session ID of the earlier verification to the order. A checkout that needs no payment doesn't take the session ID of an earlier attempt: the classic protector clears the ID stored in the WooCommerce session, and the block checkout protector removes it from the order, which can be the reused draft of an earlier attempt. For an order that a gateway creates from the cart and pays itself, without a WooCommerce submission, the gateway links it with `GatewayRequestVerifier::store_session_id_on_order()`; the PayPal Payments compatibility layer does this for the orders that PayPal Payments places straight from its buttons.
 - **Nothing else persists.** A block doesn't follow the shopper. The next attempt is verified from scratch. The plugin doesn't empty the cart, hold the order, or keep a list of blocked shoppers.
 
 ## Attempts that span several requests

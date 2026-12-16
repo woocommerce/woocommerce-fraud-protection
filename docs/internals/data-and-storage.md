@@ -88,7 +88,7 @@ The WooCommerce session ([`WC()->session`](https://woocommerce.github.io/code-re
 
 | Key | Written by | Content | Lifetime |
 |-----|------------|---------|----------|
-| `_wc_fraud_protection_session_id` | `SessionVerifier` | Last session ID the service returned | Until the next verification; copied to the classic-checkout order |
+| `_wc_fraud_protection_session_id` | `SessionVerifier` | Last session ID the service returned | Until the next verification, or a classic checkout that needs no payment, which clears it; copied to the classic-checkout order |
 | `fraud_protection_collected_data` | `SessionDataCollector` | Tracker events, at most 128 | Until an order moves from `checkout-draft`, `pending` or `failed` to `processing`, `completed` or `on-hold` in a request that has the shopper's WooCommerce session. A status change made elsewhere, such as by a gateway webhook or cron, doesn't clear them; they then last until the WooCommerce session expires. |
 | `fraud_protection_collected_events_truncated` | `SessionDataCollector` | `true` once older events were dropped | Same |
 | `_fraud_protection_customer_identity_id` | `SessionIdentityManager` | Identity ID, mirrored from the `wfp_id` cookie | Session |
@@ -103,7 +103,7 @@ Earlier versions kept the PayPal, Stripe and WooPayments request decisions in ke
 
 | Key | Written by | Content |
 |-----|------------|---------|
-| `_wc_fraud_protection_session_id` | `SessionVerifier` | Session ID of the verification that covered the order, also when `GatewayRequestVerifier::store_session_id_on_order()` stores it for an order that a gateway creates and pays itself, such as PayPal's Pay Now orders. `FraudProtectionReporter` reads it, through `OrderEventsTracker`, to report outcomes. Public constant `SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY`. |
+| `_wc_fraud_protection_session_id` | `SessionVerifier` | Session ID of the verification that covered the order, also when `GatewayRequestVerifier::store_session_id_on_order()` stores it for an order that a gateway creates and pays itself, such as PayPal's Pay Now orders. `FraudProtectionReporter` reads it, through `OrderEventsTracker`, to report outcomes. A block checkout that needs no payment removes it, because the order can be an earlier attempt's reused draft. Public constant `SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY`. |
 | `_wc_fraud_protection_pay_for_order_used_session_ids` | `PayForOrderProtector` | The session IDs that the order's Pay for order submissions sent to a completed verification, at most the latest 10; an ID longer than 255 characters isn't kept. A submission that sends a listed ID is verified without a session ID, with the reason `reused`. A fail-open or supplied decision doesn't add the ID, so it can be sent again. Only this protector writes the list, so that an ID that another flow stored in `_wc_fraud_protection_session_id` isn't taken for a used one. It's written through a fresh `wc_get_order()` instance after `read_meta_data( true )`, never through the order that `woocommerce_before_pay_action` passes, which WooCommerce saves later. Read and write errors are logged and fail open. |
 
 Order meta goes through the WooCommerce order API ([`update_meta_data()`](https://woocommerce.github.io/code-reference/classes/WC-Data.html#method_update_meta_data), [`save_meta_data()`](https://woocommerce.github.io/code-reference/classes/WC-Data.html#method_save_meta_data)), so it works with both the posts table and HPOS order tables.
