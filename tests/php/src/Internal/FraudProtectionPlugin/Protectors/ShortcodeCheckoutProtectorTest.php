@@ -77,6 +77,7 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		parent::setUp();
 		$this->remember_checkout_option( 'woocommerce_enable_guest_checkout' );
 		$this->remember_checkout_option( 'woocommerce_enable_signup_and_login_from_checkout' );
+		$this->remember_checkout_option( 'woocommerce_cheque_settings' );
 
 		$this->session_verifier        = $this->createMock( SessionVerifier::class );
 		$this->blocked_session_message = $this->createMock( BlockedSessionMessage::class );
@@ -112,6 +113,7 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		remove_all_filters( 'woocommerce_add_error' );
 		$this->reset_fraud_protection_scripts();
 		$this->restore_checkout_options();
+		WC()->payment_gateways()->init();
 
 		if ( $this->product instanceof \WC_Product ) {
 			$this->product->delete( true );
@@ -312,14 +314,36 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	 * Run WC core's checkout validation, which fires woocommerce_after_checkout_validation
 	 * (where the SUT is hooked) with whatever errors core produced.
 	 *
-	 * @param array $data Posted checkout data.
+	 * The cart holds one virtual product, so no shipping is needed, and the cheque gateway
+	 * is posted, so a cart that needs payment passes core's payment method check.
+	 *
+	 * @param array  $data          Posted checkout data.
+	 * @param string $product_price Price of the product in the cart.
 	 * @return \WP_Error The errors produced by core validation.
 	 */
-	private function run_checkout_validation( array $data ): \WP_Error {
+	private function run_checkout_validation( array $data, string $product_price = '10' ): \WP_Error {
 		WC()->cart->empty_cart();
+		$this->product = \WC_Helper_Product::create_simple_product(
+			true,
+			array(
+				'regular_price' => $product_price,
+				'price'         => $product_price,
+				'virtual'       => true,
+			)
+		);
+		WC()->cart->add_to_cart( $this->product->get_id() );
+		WC()->cart->calculate_totals();
+		update_option( 'woocommerce_cheque_settings', array( 'enabled' => 'yes' ) );
+		WC()->payment_gateways()->init();
 
 		// ship_to_different_address is always posted by the real checkout form.
-		$data = array_merge( array( 'ship_to_different_address' => false ), $data );
+		$data = array_merge(
+			array(
+				'ship_to_different_address' => false,
+				'payment_method'            => 'cheque',
+			),
+			$data
+		);
 
 		// phpcs:disable Generic.CodeAnalysis, Squiz.Commenting
 		$checkout = new class() extends \WC_Checkout {
@@ -397,6 +421,7 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	public function test_verify_allows_on_allow_decision( mixed $posted_data, array $expected_request_data ): void {
 		$_POST['wc_fraud_protection_session_id'] = 'test-session-123';
 		$_POST['gateway_token']                  = 'test-token';
+		$this->add_product_to_cart();
 
 		$this->session_verifier
 			->expects( $this->once() )
@@ -423,6 +448,7 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	 */
 	public function test_verify_adds_error_on_block_decision( mixed $posted_data ): void {
 		$_POST['wc_fraud_protection_session_id'] = 'test-session-456';
+		$this->add_product_to_cart();
 
 		$this->session_verifier
 			->expects( $this->once() )
@@ -582,6 +608,7 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	 * @testdox verify_and_block() skips verification when core only updates the checkout totals.
 	 */
 	public function test_skips_verify_when_checkout_only_updates_totals(): void {
+		$this->add_product_to_cart();
 		$this->session_verifier
 			->expects( $this->never() )
 			->method( 'verify_session' );
@@ -596,6 +623,7 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	 * @testdox verify_and_block() verifies when the checkout does not only update the totals.
 	 */
 	public function test_verifies_when_checkout_does_not_only_update_totals(): void {
+		$this->add_product_to_cart();
 		$this->session_verifier
 			->expects( $this->once() )
 			->method( 'verify_session' )
@@ -810,7 +838,7 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 				'shortcode_checkout',
 				0,
 				array(
-					'payment_method'  => '',
+					'payment_method'  => 'cheque',
 					'payment_data'    => array( 'gateway_token' => 'valid' ),
 					'billing_address' => array( 'country' => 'US' ),
 				)
@@ -823,5 +851,53 @@ class ShortcodeCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		$errors = $this->run_checkout_validation( array( 'billing_country' => 'US' ) );
 
 		$this->assertEmpty( $errors->get_error_codes() );
+	}
+
+	/**
+	 * @testdox A checkout whose cart needs no payment is not verified.
+	 */
+	public function test_checkout_with_free_cart_does_not_verify(): void {
+		$_POST['wc_fraud_protection_session_id'] = 'checkout-session';
+
+		$this->session_verifier
+			->expects( $this->never() )
+			->method( 'verify_session' );
+
+		$this->sut->register();
+		$this->run_checkout_process_hooks();
+
+		$errors = $this->run_checkout_validation(
+			array(
+				'billing_country' => 'US',
+				'payment_method'  => '',
+			),
+			'0'
+		);
+
+		$this->assertEmpty( $errors->get_error_codes(), 'A free cart should pass validation without a payment method' );
+	}
+
+	/**
+	 * @testdox A free cart that an extension makes need payment, such as a WooCommerce Subscriptions free trial, is verified.
+	 */
+	public function test_checkout_with_free_cart_that_needs_payment_verifies(): void {
+		$_POST['wc_fraud_protection_session_id'] = 'checkout-session';
+
+		$this->session_verifier
+			->expects( $this->once() )
+			->method( 'verify_session' )
+			->willReturn( FraudDecision::Block );
+
+		$this->sut->register();
+		$this->run_checkout_process_hooks();
+		add_filter( 'woocommerce_cart_needs_payment', '__return_true' );
+
+		try {
+			$errors = $this->run_checkout_validation( array( 'billing_country' => 'US' ), '0' );
+		} finally {
+			remove_filter( 'woocommerce_cart_needs_payment', '__return_true' );
+		}
+
+		$this->assertContains( 'woocommerce_checkout_error', $errors->get_error_codes() );
 	}
 }

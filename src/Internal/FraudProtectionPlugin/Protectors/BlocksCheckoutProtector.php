@@ -155,6 +155,10 @@ class BlocksCheckoutProtector {
 	 * BEFORE payment processing (Checkout.php:549). This is the last chance to
 	 * block the order before payment is attempted.
 	 *
+	 * An order that needs no payment, such as a free order, is not verified:
+	 * WooCommerce completes it without running a gateway, so there is no payment
+	 * attempt. The check is the one WooCommerce makes right after this hook.
+	 *
 	 * Fail-open: If session_id is empty, verify is still called (Blackbox/server
 	 * decides). SessionVerifier handles all internal errors and returns ALLOW.
 	 *
@@ -166,6 +170,10 @@ class BlocksCheckoutProtector {
 	 * @throws RouteException When Blackbox returns a BLOCK decision.
 	 */
 	public function verify_and_block( \WC_Order $order ): void {
+		if ( ! $order->needs_payment() ) {
+			return;
+		}
+
 		$decision = $this->session_verifier->verify_session(
 			$this->get_submitted_session_id(),
 			self::SOURCE,

@@ -489,6 +489,113 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A Store API checkout is verified only when its order needs payment.
+	 * @dataProvider store_api_checkout_payment_provider
+	 *
+	 * @param string $price                 Price of the virtual product in the cart.
+	 * @param bool   $extension_needs_payment Whether an extension, such as WooCommerce Subscriptions for a free trial, makes the cart and order need payment.
+	 * @param int    $expected_verifications How many times the session should be verified.
+	 * @param int    $expected_status        Expected response status, with a Block decision.
+	 */
+	public function test_store_api_checkout_verifies_only_orders_that_need_payment( string $price, bool $extension_needs_payment, int $expected_verifications, int $expected_status ): void {
+		global $wp_rest_server;
+
+		$product = \WC_Helper_Product::create_simple_product(
+			true,
+			array(
+				'regular_price' => $price,
+				'price'         => $price,
+				'virtual'       => true,
+			)
+		);
+		wc_empty_cart();
+		WC()->cart->add_to_cart( $product->get_id() );
+
+		$verifications = 0;
+		$this->session_verifier
+			->method( 'verify_session' )
+			->willReturnCallback(
+				function () use ( &$verifications ): FraudDecision {
+					++$verifications;
+					return FraudDecision::Block;
+				}
+			);
+
+		$bacs_settings = get_option( 'woocommerce_bacs_settings', null );
+		update_option( 'woocommerce_bacs_settings', array( 'enabled' => 'yes' ) );
+		WC()->payment_gateways()->init();
+
+		if ( $extension_needs_payment ) {
+			add_filter( 'woocommerce_cart_needs_payment', '__return_true' );
+			add_filter( 'woocommerce_order_needs_payment', '__return_true' );
+		}
+
+		$this->sut->register();
+		add_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+		// Build the routes again so they use the registered extension schema.
+		$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+
+		$body = array(
+			'billing_address' => array(
+				'first_name' => 'Test',
+				'last_name'  => 'Shopper',
+				'address_1'  => '1 Main St',
+				'city'       => 'New York',
+				'state'      => 'NY',
+				'postcode'   => '10012',
+				'country'    => 'US',
+				'phone'      => '5555550100',
+				'email'      => 'shopper@example.com',
+			),
+			'extensions'      => array(
+				'woocommerce/fraud-protection' => array( 'blackbox_session_id' => 'session-checkout' ),
+			),
+		);
+		if ( '0' !== $price || $extension_needs_payment ) {
+			$body['payment_method'] = 'bacs';
+		}
+
+		try {
+			$request = new \WP_REST_Request( 'POST', '/wc/store/v1/checkout' );
+			$request->set_header( 'Content-Type', 'application/json' );
+			$request->set_body( (string) wp_json_encode( $body ) );
+
+			$response = rest_get_server()->dispatch( $request );
+		} finally {
+			remove_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+			remove_filter( 'woocommerce_cart_needs_payment', '__return_true' );
+			remove_filter( 'woocommerce_order_needs_payment', '__return_true' );
+			if ( null === $bacs_settings ) {
+				delete_option( 'woocommerce_bacs_settings' );
+			} else {
+				update_option( 'woocommerce_bacs_settings', $bacs_settings );
+			}
+			WC()->payment_gateways()->init();
+			remove_action( 'woocommerce_store_api_checkout_update_order_from_request', array( $this->sut, 'extract_request_data' ), 10 );
+			remove_action( 'woocommerce_store_api_checkout_order_processed', array( $this->sut, 'verify_and_block' ) );
+			$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+			wc_empty_cart();
+			$product->delete( true );
+		}
+
+		$this->assertSame( $expected_verifications, $verifications, 'Unexpected number of verifications: ' . wp_json_encode( $response->get_data() ) );
+		$this->assertSame( $expected_status, $response->get_status(), 'Unexpected response: ' . wp_json_encode( $response->get_data() ) );
+	}
+
+	/**
+	 * Store API checkout carts, by whether their order needs payment.
+	 *
+	 * @return array<string, array{string, bool, int, int}>
+	 */
+	public function store_api_checkout_payment_provider(): array {
+		return array(
+			'free cart'                         => array( '0', false, 0, 200 ),
+			'paid cart'                         => array( '10', false, 1, 403 ),
+			'free cart that needs payment data' => array( '0', true, 1, 403 ),
+		);
+	}
+
+	/**
 	 * @testdox extract_request_data() correctly extracts blackbox_session_id from request extensions.
 	 */
 	public function test_extract_request_data_extracts_session_id(): void {
@@ -1038,6 +1145,7 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	private function create_mock_order( int $order_id ): \WC_Order {
 		$order = $this->createMock( \WC_Order::class );
 		$order->method( 'get_id' )->willReturn( $order_id );
+		$order->method( 'needs_payment' )->willReturn( true );
 		return $order;
 	}
 

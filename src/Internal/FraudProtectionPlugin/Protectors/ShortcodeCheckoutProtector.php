@@ -143,6 +143,9 @@ class ShortcodeCheckoutProtector {
 	 * order creation. Adding an error to $errors prevents order creation entirely,
 	 * avoiding orphan orders.
 	 *
+	 * A cart that needs no payment, such as a free one, is not verified: WooCommerce
+	 * completes its order without running a gateway, so there is no payment attempt.
+	 *
 	 * Fail-open: If session_id is empty, verify is still called (Blackbox/server
 	 * decides). SessionVerifier handles all internal errors and returns ALLOW.
 	 *
@@ -162,6 +165,12 @@ class ShortcodeCheckoutProtector {
 
 		// Core only updates the totals for this submission, using the same value, and creates no order.
 		if ( ! empty( $posted_data['woocommerce_checkout_update_totals'] ) ) {
+			return;
+		}
+
+		// Core makes the same check before this hook, and again when it processes the order.
+		$cart = WC()->cart;
+		if ( $cart instanceof \WC_Cart && ! $cart->needs_payment() ) {
 			return;
 		}
 
