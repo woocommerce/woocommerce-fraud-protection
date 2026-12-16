@@ -93,5 +93,19 @@
 		"setupFilesAfterEnv": [
 			"./tests/js/setup.js"
 		]
+	},
+	"overrides": {
+		"faye-websocket": {
+			"websocket-driver": "^0.8.0"
+		},
+		"sockjs": {
+			"websocket-driver": "^0.8.0"
+		}
+	},
+	"pnpm": {
+		"overrides": {
+			"faye-websocket>websocket-driver": "^0.8.0",
+			"sockjs>websocket-driver": "^0.8.0"
+		}
 	}
 }
