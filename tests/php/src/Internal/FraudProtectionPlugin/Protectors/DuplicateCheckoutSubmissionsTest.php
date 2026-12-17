@@ -202,6 +202,7 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 		}
 
 		$this->assertSame( 2, $this->verifications, 'The submission should be verified' );
+		$this->assertLogged( 'info', 'Kept checkout decision not reused', array( 'reason' => 'claimed' ) );
 	}
 
 	/**
@@ -343,6 +344,7 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 		}
 
 		$this->assertSame( 2, $this->verifications, 'The different attempt should be verified' );
+		$this->assertLogged( 'info', 'Kept checkout decision not reused', array( 'reason' => $change ) );
 
 		$this->submit(
 			'session-1',
@@ -396,6 +398,25 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 
 		$this->assertSame( FraudDecision::Allow, $decision );
 		$this->assertLogged( 'warning', 'Keeping a checkout decision for a repeated submission failed', null, true );
+	}
+
+	/**
+	 * @testdox A decision that can't be stored is logged, and the decision stands.
+	 */
+	public function test_store_failure_is_logged(): void {
+		$transient_name = 'wc_fraud_protection_checkout_decision_' . md5( 'session-1' );
+		// The database refuses to insert the record.
+		$refuse = fn( string $query ): string => str_starts_with( $query, 'INSERT' ) && str_contains( $query, $transient_name ) ? '' : $query;
+		add_filter( 'query', $refuse );
+
+		try {
+			$decision = $this->submit( 'session-1' );
+		} finally {
+			remove_filter( 'query', $refuse );
+		}
+
+		$this->assertSame( FraudDecision::Allow, $decision );
+		$this->assertLogged( 'warning', 'Storing a checkout decision for a repeated submission failed', null, false );
 	}
 
 	/**

@@ -130,18 +130,27 @@ class DuplicateCheckoutSubmissions {
 				return;
 			}
 
-			set_transient(
-				self::get_transient_name( $verified_session_id ),
-				array(
-					'source'    => $source,
-					'decision'  => $decision->value,
-					'customer'  => $customer_hash,
-					'gateway'   => self::get_gateway_id( $request_data ),
-					'cart_hash' => CartItemsHash::of_current_cart(),
-					'details'   => self::get_details_hash( $request_data ),
-				),
-				self::RECORD_TTL
+			$transient_name = self::get_transient_name( $verified_session_id );
+			$record         = array(
+				'source'    => $source,
+				'decision'  => $decision->value,
+				'customer'  => $customer_hash,
+				'gateway'   => self::get_gateway_id( $request_data ),
+				'cart_hash' => CartItemsHash::of_current_cart(),
+				'details'   => self::get_details_hash( $request_data ),
 			);
+
+			// It also returns false when the same record is already stored.
+			if ( ! set_transient( $transient_name, $record, self::RECORD_TTL ) && get_transient( $transient_name ) !== $record ) {
+				FraudProtectionController::log(
+					'warning',
+					'Storing a checkout decision for a repeated submission failed',
+					array(
+						'event_source' => $source,
+						'session_id'   => $verified_session_id,
+					)
+				);
+			}
 		} catch ( \Throwable $e ) {
 			FraudProtectionController::log(
 				'warning',
@@ -184,20 +193,19 @@ class DuplicateCheckoutSubmissions {
 			// One use only, even by a submission that doesn't match. Deleting the record claims it:
 			// when a request that read it at the same time deleted it first, this one is verified.
 			if ( ! delete_transient( $transient_name ) ) {
+				self::log_not_reused( $source, $session_id, 'claimed' );
 				return $supplied_decision;
 			}
 
-			$record   = self::validate_record( $stored );
-			$customer = self::get_customer_hash();
-			if (
-				null === $record
-				|| null === $customer
-				|| $record['source'] !== $source
-				|| ! hash_equals( $record['customer'], $customer )
-				|| self::get_gateway_id( $request_data ) !== $record['gateway']
-				|| CartItemsHash::of_current_cart() !== $record['cart_hash']
-				|| ! hash_equals( $record['details'], self::get_details_hash( $request_data ) )
-			) {
+			$record = self::validate_record( $stored );
+			if ( null === $record ) {
+				self::log_not_reused( $source, $session_id, 'invalid_record' );
+				return $supplied_decision;
+			}
+
+			$mismatch = self::get_mismatch( $record, $source, $request_data );
+			if ( null !== $mismatch ) {
+				self::log_not_reused( $source, $session_id, $mismatch );
 				return $supplied_decision;
 			}
 
@@ -246,6 +254,47 @@ class DuplicateCheckoutSubmissions {
 
 			return $supplied_decision;
 		}
+	}
+
+	/**
+	 * Get what differs between a submission and the attempt of a kept record.
+	 *
+	 * @param array  $record       The record, as validate_record() returns it.
+	 * @param string $source       Verification source of the submission.
+	 * @param array  $request_data Request data with payment_method, billing_address and shipping_address.
+	 * @return string|null What differs, or null when the submission is the same attempt.
+	 */
+	private static function get_mismatch( array $record, string $source, array $request_data ): ?string {
+		$customer = self::get_customer_hash();
+
+		return match ( true ) {
+			$record['source'] !== $source => 'source',
+			null === $customer || ! hash_equals( $record['customer'], $customer ) => 'customer',
+			self::get_gateway_id( $request_data ) !== $record['gateway'] => 'gateway',
+			CartItemsHash::of_current_cart() !== $record['cart_hash'] => 'cart',
+			! hash_equals( $record['details'], self::get_details_hash( $request_data ) ) => 'details',
+			default => null,
+		};
+	}
+
+	/**
+	 * Log that a kept record was found but not reused, so the submission is verified.
+	 *
+	 * @param string $source     Verification source of the submission.
+	 * @param string $session_id The session ID the browser sent.
+	 * @param string $reason     Why the record wasn't reused.
+	 * @return void
+	 */
+	private static function log_not_reused( string $source, string $session_id, string $reason ): void {
+		FraudProtectionController::log(
+			'info',
+			'Kept checkout decision not reused; verifying the submission',
+			array(
+				'event_source' => $source,
+				'session_id'   => $session_id,
+				'reason'       => $reason,
+			)
+		);
 	}
 
 	/**
