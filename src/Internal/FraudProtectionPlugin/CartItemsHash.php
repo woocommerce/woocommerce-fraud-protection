@@ -27,6 +27,8 @@ final class CartItemsHash {
 	 * the product, its variation and its item data.
 	 *
 	 * @return string The hash, or an empty string without cart items.
+	 *
+	 * @throws \RuntimeException When the cart items can't be encoded, so that no decision is kept or reused for them.
 	 */
 	public static function of_current_cart(): string {
 		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
@@ -35,10 +37,21 @@ final class CartItemsHash {
 
 		$quantities = array();
 		foreach ( WC()->cart->get_cart() as $key => $item ) {
-			$quantities[ (string) $key ] = is_array( $item ) && is_numeric( $item['quantity'] ?? null ) ? (float) $item['quantity'] : 0;
+			$quantity = is_array( $item ) && is_numeric( $item['quantity'] ?? null ) ? (float) $item['quantity'] : 0;
+			// JSON can't encode INF or NAN, which a store that accepts decimal quantities can hold.
+			$quantities[ (string) $key ] = is_float( $quantity ) && ! is_finite( $quantity ) ? (string) $quantity : $quantity;
 		}
 		ksort( $quantities );
 
-		return array() === $quantities ? '' : md5( (string) wp_json_encode( $quantities ) );
+		if ( array() === $quantities ) {
+			return '';
+		}
+
+		$encoded = wp_json_encode( $quantities );
+		if ( false === $encoded ) {
+			throw new \RuntimeException( 'The cart items could not be encoded.' );
+		}
+
+		return md5( $encoded );
 	}
 }

@@ -357,6 +357,25 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A repeat after the cart changed is verified, also when a cart quantity can't be encoded.
+	 */
+	public function test_cart_change_with_unencodable_quantity_is_verified(): void {
+		$contents = WC()->cart->get_cart_contents();
+		$contents[ array_key_first( $contents ) ]['quantity'] = INF;
+		WC()->cart->set_cart_contents( $contents );
+		$this->submit( 'session-1' );
+
+		$contents['another-item'] = array_merge( reset( $contents ), array( 'quantity' => 1 ) );
+		WC()->cart->set_cart_contents( $contents );
+		// The service doesn't return a session ID that was already verified.
+		$this->response_session_id = 'new-session';
+		$this->submit( 'session-1' );
+
+		$this->assertSame( 2, $this->verifications, 'The changed cart should be verified' );
+		$this->assertLogged( 'info', 'Kept checkout decision not reused', array( 'reason' => 'cart' ) );
+	}
+
+	/**
 	 * @testdox A gateway that posts the checkout again after its own step reuses the decision.
 	 */
 	public function test_gateway_post_after_its_own_step_reuses_decision(): void {
