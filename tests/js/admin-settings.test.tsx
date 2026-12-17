@@ -468,7 +468,29 @@ describe( 'FraudProtectionSettingsPage', () => {
 		expect( testMode ).toBeEnabled();
 	} );
 
-	it( 'shows a stored test mode exemption unchecked while automatic blocking is off, without changing it', async () => {
+	it( 'shows a stored test mode exemption unchecked while automatic blocking is unchecked in the form', async () => {
+		mockedApiFetch.mockResolvedValueOnce(
+			settingsResponse( true, zeroPerformance, false, true )
+		);
+		renderSettings();
+
+		const automaticBlocking = await screen.findByRole( 'checkbox', {
+			name: AUTOMATIC_BLOCKING_LABEL,
+		} );
+		const testMode = screen.getByRole( 'checkbox', {
+			name: TEST_MODE_EXEMPTION_LABEL,
+		} );
+		expect( testMode ).toBeChecked();
+
+		await userEvent.click( automaticBlocking );
+		expect( testMode ).not.toBeChecked();
+		expect( testMode ).toBeDisabled();
+
+		await userEvent.click( automaticBlocking );
+		expect( testMode ).toBeChecked();
+	} );
+
+	it( 'saves only automatic blocking when it is turned off, keeping the stored test mode exemption', async () => {
 		mockedApiFetch
 			.mockResolvedValueOnce(
 				settingsResponse( true, zeroPerformance, false, true )
@@ -487,15 +509,6 @@ describe( 'FraudProtectionSettingsPage', () => {
 		const testMode = screen.getByRole( 'checkbox', {
 			name: TEST_MODE_EXEMPTION_LABEL,
 		} );
-		expect( testMode ).toBeChecked();
-
-		await userEvent.click( automaticBlocking );
-		expect( testMode ).not.toBeChecked();
-		expect( testMode ).toBeDisabled();
-
-		await userEvent.click( automaticBlocking );
-		expect( testMode ).toBeChecked();
-
 		await userEvent.click( automaticBlocking );
 		await userEvent.click( screen.getByRole( 'button', { name: 'Save' } ) );
 
@@ -507,8 +520,42 @@ describe( 'FraudProtectionSettingsPage', () => {
 			} );
 		} );
 		await waitFor( () => expect( testMode ).not.toBeChecked() );
+
 		await userEvent.click( automaticBlocking );
 		expect( testMode ).toBeChecked();
+	} );
+
+	it( 'saves both settings when both changed', async () => {
+		mockedApiFetch
+			.mockResolvedValueOnce( settingsResponse( false ) )
+			.mockResolvedValueOnce( {
+				automatic_protection: true,
+				automatic_protection_opted_out: false,
+				automatic_protection_enabled_at: '2026-04-20T00:00:00',
+				test_mode_exemption: true,
+			} );
+		renderSettings();
+
+		const automaticBlocking = await screen.findByRole( 'checkbox', {
+			name: AUTOMATIC_BLOCKING_LABEL,
+		} );
+		await waitFor( () => expect( automaticBlocking ).toBeEnabled() );
+		await userEvent.click( automaticBlocking );
+		await userEvent.click(
+			screen.getByRole( 'checkbox', { name: TEST_MODE_EXEMPTION_LABEL } )
+		);
+		await userEvent.click( screen.getByRole( 'button', { name: 'Save' } ) );
+
+		await waitFor( () => {
+			expect( mockedApiFetch ).toHaveBeenLastCalledWith( {
+				path: '/wc-admin/fraud-protection/settings',
+				method: 'POST',
+				data: {
+					automatic_protection: true,
+					test_mode_exemption: true,
+				},
+			} );
+		} );
 	} );
 
 	it( 'explains the test mode exemption in a help popover instead of on the page', async () => {

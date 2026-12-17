@@ -748,6 +748,25 @@ class DecisionHandlerTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox Allows and records as exempt a block that the automated-decision filter returns for an exempt test mode payment.
+	 */
+	public function test_exempt_test_mode_payment_allows_a_filter_block(): void {
+		$this->automatic_protection->set_enabled( true );
+		$this->test_mode_exemption->set_enabled( true );
+		add_filter( 'woocommerce_fraud_protection_automated_decision', fn() => FraudDecision::Block );
+		$verify_result = VerifyResult::create( FraudDecision::Allow, 'test-session' );
+
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, true );
+
+		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
+
+		$this->assertSame( FraudDecision::Allow, $result, 'The exemption applies after the filter, like the automatic-protection setting' );
+	}
+
+	/**
 	 * @testdox Records a block suppressed by disabled automatic protection as flagged, not as a test mode allow.
 	 */
 	public function test_disabled_automatic_protection_takes_precedence_over_the_exemption(): void {

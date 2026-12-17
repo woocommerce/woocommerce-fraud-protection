@@ -202,7 +202,7 @@ class SessionRecordingIntegrationTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
-	 * @testdox A block for a payment that its gateway reports in test mode is allowed and recorded under the test_mode trigger when test mode is exempt.
+	 * @testdox Only a payment that its gateway reports in test mode is exempted from a block, and only when the merchant exempted test mode.
 	 * @dataProvider transaction_mode_provider
 	 *
 	 * @param PaymentMode   $mode              The transaction mode the gateway reports.
@@ -247,6 +247,40 @@ class SessionRecordingIntegrationTest extends FraudProtectionUnitTestCase {
 			'live mode, exempt'     => array( PaymentMode::Live, true, FraudDecision::Block, 'blocked', 'blackbox' ),
 			'unknown mode, exempt'  => array( PaymentMode::Unknown, true, FraudDecision::Block, 'blocked', 'blackbox' ),
 		);
+	}
+
+	/**
+	 * @testdox A test mode claim in the request doesn't exempt a payment that no gateway reports in test mode.
+	 */
+	public function test_request_test_mode_claim_does_not_exempt_a_block(): void {
+		wc_get_container()->get( AutomaticProtectionSetting::class )->set_enabled( true );
+		wc_get_container()->get( TestModeExemptionSetting::class )->set_enabled( true );
+		$verifier = $this->a_session_verifier_receiving(
+			array(
+				'session_id' => 'integration-test-mode-claim-session',
+				'decision'   => 'block',
+			)
+		);
+
+		$decision = $verifier->verify_session(
+			'integration-test-mode-claim-session',
+			'blocks_checkout',
+			0,
+			array(
+				'payment_method' => 'my_gateway',
+				'payment_data'   => array(
+					'transaction_mode' => 'test',
+					'test_mode'        => 'yes',
+					'testmode'         => '1',
+				),
+			)
+		);
+
+		$this->assertSame( FraudDecision::Block, $decision, 'Request data must not be trusted to claim test mode' );
+		$row = $this->latest_row_for( 'integration-test-mode-claim-session' );
+		$this->assertNotNull( $row );
+		$this->assertSame( 'blocked', $row['final_status'] );
+		$this->assertSame( 'blackbox', $row['trigger_type'] );
 	}
 
 	/**
