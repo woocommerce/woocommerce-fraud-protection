@@ -200,6 +200,10 @@ class DecisionHandler {
 			 * (`FraudDecision::Allow` or `FraudDecision::Block`). Any other value is
 			 * rejected and the original decision is used.
 			 *
+			 * A Block returned here is not enforced while automatic protection is
+			 * disabled, nor for a payment that its gateway reports in test mode
+			 * when the merchant exempted test mode payments from automatic blocking.
+			 *
 			 * The session data includes a `verify_result` key with details of the
 			 * verify response: `risk_score` (float|null) and `payment_method`
 			 * (string). The risk score is informational only: it may be
