@@ -8,6 +8,7 @@ declare( strict_types = 1 );
 namespace Automattic\WooCommerce\Tests\Internal\FraudProtectionPlugin\Compat;
 
 require_once dirname( __DIR__, 4 ) . '/Support/PayPalPPCPStubs.php';
+require_once dirname( __DIR__, 4 ) . '/Support/PayPalPaymentsGatewayStub.php';
 
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\GatewayNativeSupport;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalPaymentDataCompat;
@@ -25,6 +26,7 @@ use Automattic\WooCommerce\FraudProtection\Tests\Support\PayPalContainerStub;
 use Automattic\WooCommerce\FraudProtection\Tests\Support\PayPalPaymentTokenStub;
 use Automattic\WooCommerce\FraudProtection\Tests\Support\PayPalPPCPStub;
 use Automattic\WooCommerce\FraudProtection\Tests\Support\VenmoPaymentTokenStub;
+use WooCommerce\PayPalCommerce\Tests\PayPalPaymentsGatewayStub;
 
 if ( ! class_exists( '\WooCommerce\PayPalCommerce\PPCP', false ) ) {
 	class_alias( PayPalPPCPStub::class, 'WooCommerce\PayPalCommerce\PPCP' );
@@ -73,6 +75,13 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		$this->sut = new PayPalPaymentDataCompat();
 		$this->sut->init( $this->gateway_payment_data );
 		$this->sut->register();
+
+		$this->register_payment_gateways(
+			new PayPalPaymentsGatewayStub( 'ppcp-gateway' ),
+			new PayPalPaymentsGatewayStub( 'ppcp-credit-card-gateway' ),
+			new PayPalPaymentsGatewayStub( 'ppcp-card-button-gateway' ),
+			new PayPalPaymentsGatewayStub( 'ppcp-applepay' )
+		);
 	}
 
 	/**
@@ -102,7 +111,7 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	 */
 	public function test_payment_method_gateway_declaration_covers_only_its_attempts(): void {
 		PayPalConnectionStateStub::set_sandbox( true );
-		$this->register_payment_gateways( new FakeNativeGateway( 'ppcp-credit-card-gateway', array( FraudProtectionFeature::PAYMENT_DATA ) ) );
+		$this->register_payment_gateways( new PayPalPaymentsGatewayStub( 'ppcp-gateway' ), new FakeNativeGateway( 'ppcp-credit-card-gateway', array( FraudProtectionFeature::PAYMENT_DATA ) ) );
 		$resolved = new PaymentMethodData( 'ppcp-credit-card-gateway' );
 
 		$this->assertSame( $resolved, $this->resolve( $resolved ) );
@@ -185,6 +194,37 @@ class PayPalPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		);
 
 		$this->assertSame( PaymentMode::Unknown->value, $result->to_array()['transaction_mode'] );
+	}
+
+	/**
+	 * @testdox Reports an unknown mode for a gateway with a PayPal-like ID that PayPal Payments doesn't own.
+	 * @dataProvider not_paypal_payments_gateway_provider
+	 *
+	 * @param bool $registered Whether a gateway with the ID is registered at all.
+	 */
+	public function test_unknown_mode_for_gateway_not_owned_by_paypal_payments( bool $registered ): void {
+		PayPalConnectionStateStub::set_sandbox( true );
+		if ( $registered ) {
+			$this->register_payment_gateways( new PayPalPaymentsGatewayStub( 'ppcp-gateway' ), new FakeNativeGateway( 'ppcp-other-gateway', array() ) );
+		} else {
+			$this->register_payment_gateways( new PayPalPaymentsGatewayStub( 'ppcp-gateway' ) );
+		}
+
+		$result = $this->resolve( new PaymentMethodData( 'ppcp-other-gateway' ) );
+
+		$this->assertSame( PaymentMode::Unknown->value, $result->to_array()['transaction_mode'], "PayPal Payments' sandbox mode must not describe another plugin's payments" );
+	}
+
+	/**
+	 * Gateways with a PayPal-like ID that PayPal Payments doesn't own.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public function not_paypal_payments_gateway_provider(): array {
+		return array(
+			"another plugin's gateway" => array( true ),
+			'unregistered gateway'     => array( false ),
+		);
 	}
 
 	/**

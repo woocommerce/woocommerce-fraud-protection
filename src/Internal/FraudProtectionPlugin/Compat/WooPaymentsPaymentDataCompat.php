@@ -49,6 +49,13 @@ class WooPaymentsPaymentDataCompat {
 	private const GATEWAY_ID_PATTERNS = array( self::GATEWAY_ID, self::GATEWAY_ID . '_*' );
 
 	/**
+	 * Class of the WooPayments plugin's own gateways: the main gateway and the per payment method gateways.
+	 *
+	 * @var string
+	 */
+	private const WOOPAYMENTS_GATEWAY_CLASS = 'WC_Payment_Gateway_WCPay';
+
+	/**
 	 * Add-payment-method form field with the setup intent ID.
 	 *
 	 * @var string
@@ -136,7 +143,7 @@ class WooPaymentsPaymentDataCompat {
 			return $resolved->with_instrument_wallet_if_empty( $request_wallet );
 		}
 
-		$transaction_mode    = $this->resolve_transaction_mode();
+		$transaction_mode    = $this->resolve_transaction_mode( $resolved->get_gateway() );
 		$merchant_identifier = $this->resolve_merchant_identifier();
 		$resolved            = $resolved
 			->with_transaction_mode( $transaction_mode )
@@ -399,11 +406,16 @@ class WooPaymentsPaymentDataCompat {
 	 * Uses the WooPayments Mode API when available, which is the same method
 	 * WooPayments uses to select API keys and store mode in order metadata.
 	 * This also covers dev mode, onboarding test mode, and filter overrides.
+	 * That mode is the WooPayments plugin's global one, so it's reported only for
+	 * the plugin's own gateways: another plugin's gateway can also have a
+	 * `woocommerce_payments_*` ID, and the mode must not lift automatic blocking
+	 * for its payments.
 	 *
-	 * @return PaymentMode The transaction mode (Unknown if the gateway is unavailable).
+	 * @param string $gateway_id The attempt's gateway ID.
+	 * @return PaymentMode The transaction mode (Unknown if the gateway is unavailable or not WooPayments' own).
 	 */
-	private function resolve_transaction_mode(): PaymentMode {
-		if ( ! class_exists( '\WC_Payments' ) ) {
+	private function resolve_transaction_mode( string $gateway_id ): PaymentMode {
+		if ( ! class_exists( '\WC_Payments' ) || ! RegisteredGateway::is_instance_of( $gateway_id, array( self::WOOPAYMENTS_GATEWAY_CLASS ) ) ) {
 			return PaymentMode::Unknown;
 		}
 
