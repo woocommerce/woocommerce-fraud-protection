@@ -28,8 +28,9 @@ defined( 'ABSPATH' ) || exit;
  *
  * After the block or classic checkout verifies a submission, the decision is kept for the
  * session ID that the browser sent. The next submission of the same checkout that sends that
- * ID, from the same WooCommerce session, with the same gateway and cart items, gets the kept
- * decision instead of a new verification. A matching merchant rule still applies to it.
+ * ID, from the same WooCommerce session, with the same gateway, cart items, and billing and
+ * shipping details, gets the kept decision instead of a new verification. A matching merchant
+ * rule still applies to it.
  *
  * The record is a transient rather than WooCommerce session data, because WooCommerce saves
  * the session only when the request ends: a second request that arrives while the first one
@@ -110,7 +111,7 @@ class DuplicateCheckoutSubmissions {
 	 * @param string        $source               Verification source of the submission.
 	 * @param mixed         $submitted_session_id The session ID the browser sent.
 	 * @param FraudDecision $decision             The decision applied to the submission.
-	 * @param array         $request_data         Request data with payment_method.
+	 * @param array         $request_data         Request data with payment_method, billing_address and shipping_address.
 	 * @return void
 	 */
 	public function keep_decision( string $source, mixed $submitted_session_id, FraudDecision $decision, array $request_data ): void {
@@ -137,6 +138,7 @@ class DuplicateCheckoutSubmissions {
 					'customer'  => $customer_hash,
 					'gateway'   => self::get_gateway_id( $request_data ),
 					'cart_hash' => CartItemsHash::of_current_cart(),
+					'details'   => self::get_details_hash( $request_data ),
 				),
 				self::RECORD_TTL
 			);
@@ -161,7 +163,7 @@ class DuplicateCheckoutSubmissions {
 	 *
 	 * @param mixed $supplied_decision The filter's default (false), or what an earlier callback returned.
 	 * @param mixed $source            Verification source of the submission.
-	 * @param mixed $request_data      Request data with payment_method.
+	 * @param mixed $request_data      Request data with payment_method, billing_address and shipping_address.
 	 * @param mixed $session_id        The normalized session ID the browser sent.
 	 * @return mixed The kept decision, or the incoming value to verify normally.
 	 */
@@ -193,6 +195,7 @@ class DuplicateCheckoutSubmissions {
 				|| ! hash_equals( $record['customer'], $customer )
 				|| self::get_gateway_id( $request_data ) !== $record['gateway']
 				|| CartItemsHash::of_current_cart() !== $record['cart_hash']
+				|| ! hash_equals( $record['details'], self::get_details_hash( $request_data ) )
 			) {
 				return $supplied_decision;
 			}
@@ -280,10 +283,29 @@ class DuplicateCheckoutSubmissions {
 	}
 
 	/**
+	 * Get a hash of the billing and shipping details of the submission.
+	 *
+	 * The details include the billing email. Values that aren't scalar are left out.
+	 *
+	 * @param array $request_data Request data with billing_address and shipping_address.
+	 * @return string The SHA-256 hash.
+	 */
+	private static function get_details_hash( array $request_data ): string {
+		$details = array();
+		foreach ( array( 'billing_address', 'shipping_address' ) as $key ) {
+			$address = is_array( $request_data[ $key ] ?? null ) ? array_filter( $request_data[ $key ], 'is_scalar' ) : array();
+			ksort( $address );
+			$details[ $key ] = $address;
+		}
+
+		return hash( 'sha256', (string) wp_json_encode( $details, JSON_INVALID_UTF8_SUBSTITUTE ) );
+	}
+
+	/**
 	 * Validate a stored record.
 	 *
 	 * @param mixed $stored The stored record.
-	 * @return ?array{source: string, decision: FraudDecision, customer: string, gateway: string, cart_hash: string} The record, or null when it is unusable.
+	 * @return ?array{source: string, decision: FraudDecision, customer: string, gateway: string, cart_hash: string, details: string} The record, or null when it is unusable.
 	 */
 	private static function validate_record( mixed $stored ): ?array {
 		if ( ! is_array( $stored ) ) {
@@ -292,7 +314,7 @@ class DuplicateCheckoutSubmissions {
 
 		$decision = is_string( $stored['decision'] ?? null ) ? FraudDecision::tryFrom( $stored['decision'] ) : null;
 
-		foreach ( array( 'source', 'customer', 'gateway', 'cart_hash' ) as $field ) {
+		foreach ( array( 'source', 'customer', 'gateway', 'cart_hash', 'details' ) as $field ) {
 			if ( ! is_string( $stored[ $field ] ?? null ) ) {
 				return null;
 			}
@@ -308,6 +330,7 @@ class DuplicateCheckoutSubmissions {
 			'customer'  => $stored['customer'],
 			'gateway'   => $stored['gateway'],
 			'cart_hash' => $stored['cart_hash'],
+			'details'   => $stored['details'],
 		);
 	}
 }

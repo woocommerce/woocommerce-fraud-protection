@@ -306,6 +306,7 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 			'other gateway'    => array( 'gateway' ),
 			'other cart items' => array( 'cart' ),
 			'other customer'   => array( 'customer' ),
+			'other details'    => array( 'details' ),
 		);
 	}
 
@@ -333,7 +334,9 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 			$this->submit(
 				'session-1',
 				'source' === $change ? 'blocks_checkout' : 'shortcode_checkout',
-				'gateway' === $change ? 'bacs' : 'cheque'
+				'gateway' === $change ? 'bacs' : 'cheque',
+				0,
+				'details' === $change ? 'other@example.com' : 'shopper@example.com'
 			);
 		} finally {
 			$customer_property->setValue( WC()->session, $original_customer );
@@ -341,9 +344,26 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 
 		$this->assertSame( 2, $this->verifications, 'The different attempt should be verified' );
 
-		$this->submit( 'session-1', 'source' === $change ? 'blocks_checkout' : 'shortcode_checkout', 'gateway' === $change ? 'bacs' : 'cheque' );
+		$this->submit(
+			'session-1',
+			'source' === $change ? 'blocks_checkout' : 'shortcode_checkout',
+			'gateway' === $change ? 'bacs' : 'cheque',
+			0,
+			'details' === $change ? 'other@example.com' : 'shopper@example.com'
+		);
 
 		$this->assertSame( 3, $this->verifications, 'The different attempt should use up the kept decision' );
+	}
+
+	/**
+	 * @testdox A gateway that posts the checkout again after its own step reuses the decision.
+	 */
+	public function test_gateway_post_after_its_own_step_reuses_decision(): void {
+		$this->submit( 'session-1' );
+
+		$this->submit( 'session-1', 'shortcode_checkout', 'cheque', 0, 'shopper@example.com', array( 'gateway_payment_id' => 'pay_123' ) );
+
+		$this->assertSame( 1, $this->verifications );
 	}
 
 	/**
@@ -399,14 +419,28 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 	/**
 	 * Verify a checkout submission and keep its decision, as the checkout protectors do.
 	 *
-	 * @param string $session_id Session ID the browser sent.
-	 * @param string $source     Verification source.
-	 * @param string $gateway    Gateway ID.
-	 * @param int    $order_id   Order ID, or 0 before the order exists.
+	 * @param string $session_id   Session ID the browser sent.
+	 * @param string $source       Verification source.
+	 * @param string $gateway      Gateway ID.
+	 * @param int    $order_id     Order ID, or 0 before the order exists.
+	 * @param string $email        Billing email.
+	 * @param array  $payment_data The gateway's payment fields.
 	 * @return FraudDecision The decision.
 	 */
-	private function submit( string $session_id, string $source = 'shortcode_checkout', string $gateway = 'cheque', int $order_id = 0 ): FraudDecision {
-		$request_data = array( 'payment_method' => $gateway );
+	private function submit( string $session_id, string $source = 'shortcode_checkout', string $gateway = 'cheque', int $order_id = 0, string $email = 'shopper@example.com', array $payment_data = array() ): FraudDecision {
+		$request_data = array(
+			'payment_method'   => $gateway,
+			'payment_data'     => $payment_data,
+			'billing_address'  => array(
+				'first_name' => 'Jane',
+				'email'      => $email,
+				'country'    => 'US',
+			),
+			'shipping_address' => array(
+				'first_name' => 'Jane',
+				'country'    => 'US',
+			),
+		);
 		$decision     = $this->session_verifier->verify_session( $session_id, $source, $order_id, $request_data );
 		$this->sut->keep_decision( $source, $session_id, $decision, $request_data );
 
