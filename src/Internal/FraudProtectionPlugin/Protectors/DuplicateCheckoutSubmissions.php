@@ -63,14 +63,23 @@ class DuplicateCheckoutSubmissions {
 	private SessionIdNormalizer $session_id_normalizer;
 
 	/**
+	 * Session verifier that verified the submissions.
+	 *
+	 * @var SessionVerifier
+	 */
+	private SessionVerifier $session_verifier;
+
+	/**
 	 * Initialize with dependencies.
 	 *
 	 * @internal
 	 *
 	 * @param SessionIdNormalizer $session_id_normalizer The session ID normalizer.
+	 * @param SessionVerifier     $session_verifier      The session verifier.
 	 */
-	final public function init( SessionIdNormalizer $session_id_normalizer ): void {
+	final public function init( SessionIdNormalizer $session_id_normalizer, SessionVerifier $session_verifier ): void {
 		$this->session_id_normalizer = $session_id_normalizer;
+		$this->session_verifier      = $session_verifier;
 	}
 
 	/**
@@ -92,14 +101,17 @@ class DuplicateCheckoutSubmissions {
 	 * that the browser sent, which is the evidence that it scored this attempt. A supplied decision
 	 * or a fail-open Allow leaves no verified session ID, so it isn't kept.
 	 *
+	 * Call it right after {@see SessionVerifier::verify_session()} returns the decision, so the
+	 * verifier's last verified session ID is the one of this submission.
+	 *
 	 * @param string        $source               Verification source of the submission.
 	 * @param mixed         $submitted_session_id The session ID the browser sent.
-	 * @param string        $verified_session_id  The session ID the verification resolved, from {@see SessionVerifier::last_verified_session_id()}.
 	 * @param FraudDecision $decision             The decision applied to the submission.
 	 * @param array         $request_data         Request data with payment_method.
 	 * @return void
 	 */
-	public function keep_decision( string $source, mixed $submitted_session_id, string $verified_session_id, FraudDecision $decision, array $request_data ): void {
+	public function keep_decision( string $source, mixed $submitted_session_id, FraudDecision $decision, array $request_data ): void {
+		$verified_session_id = $this->session_verifier->last_verified_session_id();
 		if ( '' === $verified_session_id || ! in_array( $decision, FraudDecision::ACTIONABLE, true ) ) {
 			return;
 		}

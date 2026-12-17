@@ -199,7 +199,7 @@ class BlocksCheckoutProtector {
 			$this->request_data
 		);
 
-		$this->duplicate_submissions->keep_decision( self::SOURCE, $session_id, $this->session_verifier->last_verified_session_id(), $decision, $this->request_data );
+		$this->duplicate_submissions->keep_decision( self::SOURCE, $session_id, $decision, $this->request_data );
 
 		if ( FraudDecision::Block === $decision ) {
 			throw new RouteException(

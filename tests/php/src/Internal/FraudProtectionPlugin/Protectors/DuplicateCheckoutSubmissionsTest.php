@@ -120,7 +120,7 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 		);
 
 		$this->sut = new DuplicateCheckoutSubmissions();
-		$this->sut->init( new SessionIdNormalizer() );
+		$this->sut->init( new SessionIdNormalizer(), $this->session_verifier );
 		$this->sut->register();
 
 		$this->add_product_to_cart();
@@ -350,7 +350,7 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 	private function submit( string $session_id, string $source = 'shortcode_checkout', string $gateway = 'cheque', int $order_id = 0 ): FraudDecision {
 		$request_data = array( 'payment_method' => $gateway );
 		$decision     = $this->session_verifier->verify_session( $session_id, $source, $order_id, $request_data );
-		$this->sut->keep_decision( $source, $session_id, $this->session_verifier->last_verified_session_id(), $decision, $request_data );
+		$this->sut->keep_decision( $source, $session_id, $decision, $request_data );
 
 		return $decision;
 	}

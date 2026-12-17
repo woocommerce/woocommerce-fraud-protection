@@ -1335,7 +1335,7 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 			new SessionIdNormalizer()
 		);
 		$duplicate_submissions = new DuplicateCheckoutSubmissions();
-		$duplicate_submissions->init( new SessionIdNormalizer() );
+		$duplicate_submissions->init( new SessionIdNormalizer(), $session_verifier );
 		$duplicate_submissions->register();
 		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler, $duplicate_submissions );
 
