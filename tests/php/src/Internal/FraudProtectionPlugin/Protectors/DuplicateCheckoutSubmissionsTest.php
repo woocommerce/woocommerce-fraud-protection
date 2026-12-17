@@ -451,14 +451,49 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
-	 * @testdox An unusable stored record is dropped and the submission is verified.
+	 * Stored records that can't be used.
+	 *
+	 * @return array<string, array{callable(array): mixed}>
 	 */
-	public function test_unusable_record_is_verified(): void {
-		set_transient( 'wc_fraud_protection_checkout_decision_' . md5( 'session-1' ), array( 'decision' => 'maybe' ), MINUTE_IN_SECONDS );
+	public function unusable_record_provider(): array {
+		return array(
+			'not an array'       => array( fn( array $record ): string => $record['decision'] ),
+			'no gateway'         => array(
+				function ( array $record ): array {
+					unset( $record['gateway'] );
+					return $record;
+				},
+			),
+			'no cart hash'       => array(
+				function ( array $record ): array {
+					unset( $record['cart_hash'] );
+					return $record;
+				},
+			),
+			'non-string source'  => array( fn( array $record ): array => array_merge( $record, array( 'source' => 1 ) ) ),
+			'unknown decision'   => array( fn( array $record ): array => array_merge( $record, array( 'decision' => 'maybe' ) ) ),
+			'non-string details' => array( fn( array $record ): array => array_merge( $record, array( 'details' => array() ) ) ),
+		);
+	}
+
+	/**
+	 * @testdox An unusable stored record is dropped and the submission is verified.
+	 * @dataProvider unusable_record_provider
+	 *
+	 * @param callable $spoil Turns the kept record into an unusable one.
+	 */
+	public function test_unusable_record_is_verified( callable $spoil ): void {
+		$transient_name = 'wc_fraud_protection_checkout_decision_' . md5( 'session-1' );
+		$this->submit( 'session-1' );
+		set_transient( $transient_name, $spoil( get_transient( $transient_name ) ), MINUTE_IN_SECONDS );
+		// The service doesn't return a session ID that was already verified.
+		$this->response_session_id = 'new-session';
 
 		$this->submit( 'session-1' );
 
-		$this->assertSame( 1, $this->verifications );
+		$this->assertSame( 2, $this->verifications, 'The submission should be verified' );
+		$this->assertLogged( 'info', 'Kept checkout decision not reused', array( 'reason' => 'invalid_record' ) );
+		$this->assertFalse( get_transient( $transient_name ), 'The unusable record should be dropped' );
 	}
 
 	/**
