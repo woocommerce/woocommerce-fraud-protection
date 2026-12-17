@@ -134,6 +134,8 @@ The server and the script generate and accept the same `wfp_id` format. The valu
 | `wc_fraud_protection_checkout_decision_{md5}` | Decision of a block or classic checkout submission, keyed by the MD5 of the session ID that the browser sent, for 10 minutes. Written by `DuplicateCheckoutSubmissions` only when the service returned that same ID. Holds the source, the decision, a SHA-256 hash of the WooCommerce session's customer ID, the gateway ID, the hash of the cart items and a SHA-256 hash of the submitted billing and shipping details. The next submission that sends the ID deletes it, and reuses the decision only when it comes from the same checkout, customer, gateway, cart items and details. A transient, not WooCommerce session data, because WooCommerce saves the session at shutdown, after a duplicate request may already have started. |
 | Object cache group `wc_fraud_protection` | Active merchant rules |
 
+Unlike the other transients, `wc_fraud_protection_checkout_decision_{md5}` is written for each scored block or classic checkout submission. Without a persistent object cache, each one adds two `wp_options` rows, the value and its timeout, which aren't autoloaded, so page loads don't read them. Most are never read again. WordPress deletes an expired transient when it's read, and the rest in its daily expired-transient cleanup, so unread rows stay until that cleanup runs, or longer when WP-Cron doesn't run. A burst of checkout attempts, such as card testing, adds rows at the same rate until then. With a persistent object cache, the records live in the cache instead.
+
 ## Scheduled actions
 
 | Hook | Scheduler | Schedule | Purpose |
