@@ -44,6 +44,14 @@ class StripePaymentDataCompat {
 	private const GATEWAY_ID_PATTERNS = array( self::MAIN_GATEWAY_ID, self::MAIN_GATEWAY_ID . '_*' );
 
 	/**
+	 * Base classes of the WooCommerce Stripe Gateway plugin's own gateways: the main gateway
+	 * (and the per payment method gateways of older versions), and the per payment method gateways.
+	 *
+	 * @var string[]
+	 */
+	private const STRIPE_GATEWAY_CLASSES = array( 'WC_Stripe_Payment_Gateway', 'WC_Stripe_UPE_Payment_Method' );
+
+	/**
 	 * Add-payment-method form field with the setup intent ID.
 	 *
 	 * @var string
@@ -111,7 +119,7 @@ class StripePaymentDataCompat {
 	 * @return PaymentMethodData Resolved data.
 	 */
 	public function resolve( array $checkout_payment_fields, PaymentMethodData $resolved ): PaymentMethodData {
-		$transaction_mode    = $this->resolve_transaction_mode();
+		$transaction_mode    = $this->resolve_transaction_mode( $resolved->get_gateway() );
 		$merchant_identifier = $this->resolve_merchant_identifier();
 		$request_wallet      = $this->normalize_wallet( $checkout_payment_fields['express_payment_type'] ?? null );
 		$resolved            = $resolved
@@ -272,11 +280,15 @@ class StripePaymentDataCompat {
 	 *
 	 * Uses the Stripe gateway's own mode API when available, which is the same
 	 * method Stripe uses internally to select API keys during payment processing.
+	 * That mode is the Stripe plugin's global one, so it's reported only for the
+	 * plugin's own gateways: another plugin's gateway can also have a `stripe_*` ID,
+	 * and the mode must not lift automatic blocking for its payments.
 	 *
-	 * @return PaymentMode The transaction mode (Unknown if the gateway is unavailable).
+	 * @param string $gateway_id The attempt's gateway ID.
+	 * @return PaymentMode The transaction mode (Unknown if the gateway is unavailable or not Stripe's own).
 	 */
-	private function resolve_transaction_mode(): PaymentMode {
-		if ( ! class_exists( '\WC_Stripe_Mode' ) ) {
+	private function resolve_transaction_mode( string $gateway_id ): PaymentMode {
+		if ( ! class_exists( '\WC_Stripe_Mode' ) || ! $this->is_stripe_plugin_gateway( $gateway_id ) ) {
 			return PaymentMode::Unknown;
 		}
 
@@ -285,5 +297,32 @@ class StripePaymentDataCompat {
 		} catch ( \Throwable $e ) {
 			return PaymentMode::Unknown;
 		}
+	}
+
+	/**
+	 * Check whether the registered gateway with an ID is one of the WooCommerce Stripe Gateway plugin's own.
+	 *
+	 * @param string $gateway_id The gateway ID.
+	 * @return bool
+	 */
+	private function is_stripe_plugin_gateway( string $gateway_id ): bool {
+		try {
+			$gateways = WC()->payment_gateways()->payment_gateways();
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+
+		$gateway = is_array( $gateways ) ? ( $gateways[ $gateway_id ] ?? null ) : null;
+		if ( ! is_object( $gateway ) ) {
+			return false;
+		}
+
+		foreach ( self::STRIPE_GATEWAY_CLASSES as $class_name ) {
+			if ( $gateway instanceof $class_name ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

@@ -87,6 +87,8 @@ Older rows of the change-payment-method form can hold `subscriptions_change_paym
 
 Reads the posted Stripe payment method ID and fetches its details from the Stripe API through the gateway's own client. On the Add payment method form post, it resolves the payment method held by the posted setup intent, because that's the one Stripe saves. It reads the setup intent only in that request (while `woocommerce_add_payment_method_form_is_valid` is running): in the setup-intent AJAX request, a setup intent field can belong to an earlier intent.
 
+The transaction mode is the Stripe plugin's global one (`WC_Stripe_Mode`), so the layer reports it only when the registered gateway with the attempt's ID belongs to the Stripe plugin: an instance of `WC_Stripe_Payment_Gateway` or `WC_Stripe_UPE_Payment_Method`. Another plugin's gateway can also have a `stripe_*` ID; its attempts get `unknown`, so the test mode exemption never lifts automatic blocking for them.
+
 ### WooPaymentsPaymentDataCompat
 
 | | |
