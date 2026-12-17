@@ -433,16 +433,21 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
-	 * @testdox A decision that an earlier callback supplied stands, and leaves the kept decision for the repeated submission.
+	 * @testdox A decision that a callback at the default priority supplies, such as a gateway request's, stands, and leaves the kept decision for the next repeat.
 	 */
 	public function test_earlier_supplied_decision_stands(): void {
 		$this->submit( 'session-1' );
-		$earlier = new SuppliedDecision( FraudDecision::Block );
+		$gateway_decision = fn() => new SuppliedDecision( FraudDecision::Block );
+		add_filter( 'woocommerce_fraud_protection_skip_session_verify', $gateway_decision );
 
-		$result = $this->sut->supply_kept_decision( $earlier, 'shortcode_checkout', array( 'payment_method' => 'cheque' ), 'session-1' );
+		try {
+			$first_repeat = $this->submit( 'session-1' );
+		} finally {
+			remove_filter( 'woocommerce_fraud_protection_skip_session_verify', $gateway_decision );
+		}
 
-		$this->assertSame( $earlier, $result );
-		$this->assertSame( FraudDecision::Allow, $this->submit( 'session-1' ) );
+		$this->assertSame( FraudDecision::Block, $first_repeat, 'The earlier callback\'s decision should stand' );
+		$this->assertSame( FraudDecision::Allow, $this->submit( 'session-1' ), 'The next repeat should reuse the kept decision' );
 		$this->assertSame( 1, $this->verifications );
 	}
 
