@@ -106,17 +106,18 @@ class SessionEventRecorder {
 	 * column keeps what Blackbox said - the sessions log stores the verdict
 	 * alongside the enforced outcome.
 	 *
-	 * When a block decision was not enforced because the payment was made in
-	 * test mode, the row records the {@see SessionTrigger::TestMode} trigger.
+	 * Another reason for the outcome, such as a block not enforced because the
+	 * payment was made in test mode ({@see SessionTrigger::TestMode}), is passed
+	 * as the trigger to record. A matched rule takes precedence over it.
 	 *
-	 * @param VerifyResult  $result                The verify result, carrying the received decision, session ID and risk score.
-	 * @param FraudDecision $applied_decision      The decision actually applied to the session, after overrides.
-	 * @param array         $session_data          The session data payload that was sent to the API.
-	 * @param ?Rule         $matched_rule          The merchant rule that decided the outcome, if any.
-	 * @param bool          $allowed_for_test_mode Whether a block decision was not enforced because the payment was made in test mode.
+	 * @param VerifyResult    $result           The verify result, carrying the received decision, session ID and risk score.
+	 * @param FraudDecision   $applied_decision The decision actually applied to the session, after overrides.
+	 * @param array           $session_data     The session data payload that was sent to the API.
+	 * @param ?Rule           $matched_rule     The merchant rule that decided the outcome, if any.
+	 * @param ?SessionTrigger $trigger          The trigger that decided the outcome when no rule did, or null to derive it from the verify result.
 	 * @return void
 	 */
-	public function record_decision( VerifyResult $result, FraudDecision $applied_decision, array $session_data, ?Rule $matched_rule = null, bool $allowed_for_test_mode = false ): void {
+	public function record_decision( VerifyResult $result, FraudDecision $applied_decision, array $session_data, ?Rule $matched_rule = null, ?SessionTrigger $trigger = null ): void {
 		try {
 			if ( ! $this->merchant_lists_feature->is_enabled() ) {
 				return;
@@ -129,7 +130,7 @@ class SessionEventRecorder {
 			}
 
 			$final_status = FraudDecision::Block === $applied_decision ? SessionFinalStatus::Blocked : SessionFinalStatus::Allowed;
-			$event        = $this->build_event( $result, $final_status, $session_data, $matched_rule, $allowed_for_test_mode );
+			$event        = $this->build_event( $result, $final_status, $session_data, $matched_rule, $trigger );
 
 			if ( ! $this->event_store->record_event( $event ) ) {
 				global $wpdb;
@@ -168,10 +169,10 @@ class SessionEventRecorder {
 	 * @param SessionFinalStatus $final_status The effective outcome after overrides.
 	 * @param array              $session_data The session data payload.
 	 * @param ?Rule              $matched_rule The merchant rule that decided the outcome, if any.
-	 * @param bool               $allowed_for_test_mode Whether a block decision was not enforced because the payment was made in test mode.
+	 * @param ?SessionTrigger    $trigger      The trigger that decided the outcome when no rule did, or null to derive it from the verify result.
 	 * @return array<string, mixed> The event row for {@see SessionEventStore::record_event()}.
 	 */
-	private function build_event( VerifyResult $result, SessionFinalStatus $final_status, array $session_data, ?Rule $matched_rule, bool $allowed_for_test_mode ): array {
+	private function build_event( VerifyResult $result, SessionFinalStatus $final_status, array $session_data, ?Rule $matched_rule, ?SessionTrigger $trigger ): array {
 		$customer = is_array( $session_data['customer'] ?? null ) ? $session_data['customer'] : array();
 		$billing  = is_array( $customer['billing_address'] ?? null ) ? $customer['billing_address'] : array();
 		$session  = is_array( $session_data['session'] ?? null ) ? $session_data['session'] : array();
@@ -189,14 +190,13 @@ class SessionEventRecorder {
 		// A fail-open verify produced no real verdict: record it under the
 		// verify_error trigger so the synthetic allow stays distinguishable
 		// from a genuine Blackbox allow in the sessions log. A matched rule
-		// takes precedence: it decided the outcome whatever the verify did.
+		// takes precedence: it decided the outcome whatever the verify did. A
+		// trigger passed by the caller stands when no rule matched.
 		if ( ! is_null( $matched_rule ) ) {
 			$trigger = FraudDecision::Allow === $matched_rule->action ? SessionTrigger::AllowRule : SessionTrigger::BlockRule;
-		} elseif ( $allowed_for_test_mode ) {
-			$trigger = SessionTrigger::TestMode;
-		} elseif ( VerifyResultOrigin::RequestRejected === $result->origin ) {
+		} elseif ( is_null( $trigger ) && VerifyResultOrigin::RequestRejected === $result->origin ) {
 			$trigger = SessionTrigger::RequestRejected;
-		} else {
+		} elseif ( is_null( $trigger ) ) {
 			$trigger = VerifyResultOrigin::FailOpen === $result->origin ? SessionTrigger::VerifyError : SessionTrigger::Blackbox;
 		}
 

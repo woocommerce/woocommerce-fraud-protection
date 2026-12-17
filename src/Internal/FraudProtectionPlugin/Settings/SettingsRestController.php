@@ -165,7 +165,9 @@ class SettingsRestController extends RestApiControllerBase {
 	 * Update allowlisted settings.
 	 *
 	 * Each setting is optional, but the request must include at least one. A
-	 * setting that the request leaves out keeps its stored value.
+	 * setting that the request leaves out keeps its stored value. The settings are
+	 * stored one at a time, so a failure can follow a stored change: the error
+	 * then carries the stored values in its `settings` data, for the client to show.
 	 *
 	 * @param \WP_REST_Request $request REST request.
 	 * @return \WP_REST_Response|\WP_Error
@@ -182,7 +184,7 @@ class SettingsRestController extends RestApiControllerBase {
 			$enabled = true === $request->get_param( 'automatic_protection' );
 
 			if ( ! $this->updater->set_enabled( $enabled, SettingsChangeChannel::Settings ) ) {
-				return new \WP_Error( 'woocommerce_fraud_protection_setting_not_saved', __( 'The automatic blocking setting could not be saved.', 'woocommerce-fraud-protection' ), array( 'status' => 500 ) );
+				return $this->setting_not_saved_error( __( 'The automatic blocking setting could not be saved.', 'woocommerce-fraud-protection' ) );
 			}
 		}
 
@@ -190,11 +192,28 @@ class SettingsRestController extends RestApiControllerBase {
 			$exempt = true === $request->get_param( 'test_mode_exemption' );
 
 			if ( ! $this->test_mode_exemption_updater->set_enabled( $exempt, SettingsChangeChannel::Settings ) ) {
-				return new \WP_Error( 'woocommerce_fraud_protection_setting_not_saved', __( 'The test mode setting could not be saved.', 'woocommerce-fraud-protection' ), array( 'status' => 500 ) );
+				return $this->setting_not_saved_error( __( 'The test mode setting could not be saved.', 'woocommerce-fraud-protection' ) );
 			}
 		}
 
 		return rest_ensure_response( $this->get_setting_values() );
+	}
+
+	/**
+	 * Build the error for a setting that could not be stored, with the stored values.
+	 *
+	 * @param string $message The error message.
+	 * @return \WP_Error
+	 */
+	private function setting_not_saved_error( string $message ): \WP_Error {
+		return new \WP_Error(
+			'woocommerce_fraud_protection_setting_not_saved',
+			$message,
+			array(
+				'status'   => 500,
+				'settings' => $this->get_setting_values(),
+			)
+		);
 	}
 
 	/**

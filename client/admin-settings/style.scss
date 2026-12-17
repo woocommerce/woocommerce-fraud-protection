@@ -224,24 +224,12 @@ body:has( #wc-fraud-protection-settings.is-drill-down ) {
 }
 
 .wc-fraud-protection-settings__content .wc-fraud-protection-settings__help-tip {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	padding: 0;
-	border: 0;
-	background: none;
 	color: var(--wpds-color-foreground-content-neutral-weak);
 	cursor: help;
 }
 
-// The help text renders in the portaled Popover. Cap its width and lift it above
-// the WordPress admin chrome: the popover's z-index defaults to auto.
-[data-base-ui-portal]:has(.wc-fraud-protection-settings__help-tip-popover) {
-	--wp-ui-popover-z-index: 100001;
-}
-
+// Width and z-index come from InfoPopover.
 .wc-fraud-protection-settings__help-tip-popover {
-	max-width: 320px;
 
 	p {
 		margin: 0;

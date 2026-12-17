@@ -54,7 +54,7 @@ All routes are under the `wc-admin` namespace and require the `manage_woocommerc
 
 | Route | Methods | Controller | Purpose |
 |-------|---------|------------|---------|
-| `/wc-admin/fraud-protection/settings` | `GET`, `POST`/`PUT`/`PATCH` | `SettingsRestController` | Read and change settings: `automatic_protection` and `test_mode_exemption`. An update must include at least one of them; a setting it leaves out keeps its value. |
+| `/wc-admin/fraud-protection/settings` | `GET`, `POST`/`PUT`/`PATCH` | `SettingsRestController` | Read and change settings: `automatic_protection` and `test_mode_exemption`. An update must include at least one of them; a setting it leaves out keeps its value. The settings are stored one at a time, so a save error carries the stored values in its `settings` data, which the settings page shows. |
 | `/wc-admin/fraud-protection/sessions` | `GET` | `SessionsRestController` | Page, sort, filter and search the Payment activity list (checkout attempts). Returns an error when the attempts' rules can't be read, rather than rows without them. |
 | `/wc-admin/fraud-protection/sessions/payment-methods` | `GET` | `SessionsRestController` | Payment methods for the list's filter |
 | `/wc-admin/fraud-protection/rules` | `GET`, `POST` | `RulesRestController` | List and create rules |

@@ -11,6 +11,7 @@ use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Database\SchemaManager;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\MerchantListsFeature;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\Rule;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\SessionTrigger;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventStore;
@@ -119,14 +120,14 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 	/**
 	 * Record a verify result and return the event row captured by the store mock.
 	 *
-	 * @param VerifyResult  $result       The verify result to record.
-	 * @param FraudDecision $applied      The decision actually applied.
-	 * @param ?array        $payload      The session data payload (defaults to {@see a_session_data_payload()}).
-	 * @param ?Rule         $matched_rule The merchant rule that decided the outcome, if any.
-	 * @param bool          $allowed_for_test_mode Whether a block decision was not enforced because the payment was made in test mode.
+	 * @param VerifyResult    $result       The verify result to record.
+	 * @param FraudDecision   $applied      The decision actually applied.
+	 * @param ?array          $payload      The session data payload (defaults to {@see a_session_data_payload()}).
+	 * @param ?Rule           $matched_rule The merchant rule that decided the outcome, if any.
+	 * @param ?SessionTrigger $trigger    The trigger that decided the outcome when no rule did.
 	 * @return ?array The captured event row.
 	 */
-	private function record_result_and_capture( VerifyResult $result, FraudDecision $applied, ?array $payload = null, ?Rule $matched_rule = null, bool $allowed_for_test_mode = false ): ?array {
+	private function record_result_and_capture( VerifyResult $result, FraudDecision $applied, ?array $payload = null, ?Rule $matched_rule = null, ?SessionTrigger $trigger = null ): ?array {
 		$captured = null;
 		$this->event_store
 			->method( 'record_event' )
@@ -137,7 +138,7 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 				}
 			);
 
-		$this->sut->record_decision( $result, $applied, $payload ?? $this->a_session_data_payload(), $matched_rule, $allowed_for_test_mode );
+		$this->sut->record_decision( $result, $applied, $payload ?? $this->a_session_data_payload(), $matched_rule, $trigger );
 
 		return $captured;
 	}
@@ -317,7 +318,7 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 	 * @param VerifyResult $result The verify result.
 	 */
 	public function test_records_test_mode_trigger( VerifyResult $result ): void {
-		$captured = $this->record_result_and_capture( $result, FraudDecision::Allow, null, null, true );
+		$captured = $this->record_result_and_capture( $result, FraudDecision::Allow, null, null, SessionTrigger::TestMode );
 
 		$this->assertSame( 'block', $captured['decision'] );
 		$this->assertSame( 'allowed', $captured['final_status'] );
@@ -346,7 +347,7 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 			FraudDecision::Block,
 			null,
 			$this->a_matching_rule( FraudDecision::Block ),
-			true
+			SessionTrigger::TestMode
 		);
 
 		$this->assertSame( 'block_rule', $captured['trigger_type'] );

@@ -75,6 +75,37 @@ const getApiErrorMessage = ( error: unknown ): string | null => {
 	return message === '' ? null : message;
 };
 
+const getStoredSettingsFromError = ( error: unknown ): Settings | null => {
+	if (
+		typeof error !== 'object' ||
+		error === null ||
+		! ( 'data' in error )
+	) {
+		return null;
+	}
+
+	const data = error.data;
+	if (
+		typeof data !== 'object' ||
+		data === null ||
+		! ( 'settings' in data )
+	) {
+		return null;
+	}
+
+	const settings = data.settings;
+	if (
+		typeof settings !== 'object' ||
+		settings === null ||
+		typeof ( settings as Settings ).automatic_protection !== 'boolean' ||
+		typeof ( settings as Settings ).test_mode_exemption !== 'boolean'
+	) {
+		return null;
+	}
+
+	return settings as Settings;
+};
+
 const reducer = ( state = DEFAULT_STATE, action: Action ): State => {
 	switch ( action.type ) {
 		case 'DISCARD_CHANGES':
@@ -162,29 +193,21 @@ const actions = {
 		return { type: 'SET_IS_SAVING', isSaving };
 	},
 	// Save the editable settings. With no argument it saves the store's changed
-	// values (the settings page's dirty edit); with `overrides` it saves only the
-	// given values, which lets other surfaces — such as the checkout attempts
-	// list's enable drawer — turn automatic blocking on and update the shared
-	// store from the response, so every view stays in sync without a reload.
+	// values (the settings page's dirty edit); with `overrides` it saves the given
+	// automatic blocking value directly, which lets other surfaces — such as the
+	// checkout attempts list's enable drawer — turn automatic blocking on and
+	// update the shared store from the response, so every view stays in sync
+	// without a reload.
 	saveSettings:
-		( overrides?: Partial< EditableSettings > ) =>
+		( overrides?: Pick< EditableSettings, 'automatic_protection' > ) =>
 		async ( { dispatch, select }: StoreCallback ) => {
 			if ( select.isSaving() ) {
 				return false;
 			}
 
 			let data: Partial< EditableSettings >;
-			if ( overrides ) {
-				data = {};
-				if ( typeof overrides.automatic_protection === 'boolean' ) {
-					data.automatic_protection = overrides.automatic_protection;
-				}
-				if ( typeof overrides.test_mode_exemption === 'boolean' ) {
-					data.test_mode_exemption = overrides.test_mode_exemption;
-				}
-				if ( Object.keys( data ).length === 0 ) {
-					return false;
-				}
+			if ( typeof overrides?.automatic_protection === 'boolean' ) {
+				data = { automatic_protection: overrides.automatic_protection };
 			} else {
 				const settings = select.getSettings();
 				const saved = select.getSavedSettings();
@@ -218,6 +241,13 @@ const actions = {
 				dispatch.receiveSettings( response );
 				return true;
 			} catch ( error ) {
+				// When only some settings could be saved, the error carries the
+				// stored values: show those, so the form doesn't claim that the
+				// saved ones are still unsaved.
+				const storedSettings = getStoredSettingsFromError( error );
+				if ( storedSettings ) {
+					dispatch.receiveSettings( storedSettings );
+				}
 				dispatch.setError( {
 					message: getApiErrorMessage( error ),
 					operation: 'save',

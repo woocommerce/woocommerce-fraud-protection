@@ -11,6 +11,7 @@ use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
 use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMode;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Rules\RuleEvaluator;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\Rule;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\SessionTrigger;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSource;
@@ -298,20 +299,20 @@ class DecisionHandler {
 			$decision = FraudDecision::Allow;
 		}
 
-		$allowed_for_test_mode = false;
+		$trigger = null;
 		if ( FraudDecision::Block === $decision && $this->is_exempt_test_mode_payment( $session_data ) ) {
 			FraudProtectionController::log(
 				'info',
 				'The payment was made in test mode and test mode payments are exempt from automatic blocking: suppressing the "block" decision and allowing the session.',
 				$log_context
 			);
-			$decision              = FraudDecision::Allow;
-			$allowed_for_test_mode = true;
+			$decision = FraudDecision::Allow;
+			$trigger  = SessionTrigger::TestMode;
 		}
 
 		// Record the received decision (not the enforcement outcome), so suppressed
 		// blocks and challenges are recorded faithfully. The recorder is fail-open.
-		$this->event_recorder->record_decision( $result, $decision, $session_data, null, $allowed_for_test_mode );
+		$this->event_recorder->record_decision( $result, $decision, $session_data, null, $trigger );
 
 		return $decision;
 	}

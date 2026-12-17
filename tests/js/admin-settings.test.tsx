@@ -525,6 +525,46 @@ describe( 'FraudProtectionSettingsPage', () => {
 		expect( testMode ).toBeChecked();
 	} );
 
+	it( 'shows the stored values when a save fails after storing part of the change', async () => {
+		mockedApiFetch
+			.mockResolvedValueOnce( settingsResponse( false ) )
+			.mockRejectedValueOnce( {
+				code: 'woocommerce_fraud_protection_setting_not_saved',
+				message: 'The test mode setting could not be saved.',
+				data: {
+					status: 500,
+					settings: {
+						automatic_protection: true,
+						automatic_protection_opted_out: false,
+						automatic_protection_enabled_at: '2026-04-20T00:00:00',
+						test_mode_exemption: false,
+					},
+				},
+			} );
+		renderSettings();
+
+		const automaticBlocking = await screen.findByRole( 'checkbox', {
+			name: AUTOMATIC_BLOCKING_LABEL,
+		} );
+		const testMode = screen.getByRole( 'checkbox', {
+			name: TEST_MODE_EXEMPTION_LABEL,
+		} );
+		await waitFor( () => expect( automaticBlocking ).toBeEnabled() );
+		await userEvent.click( automaticBlocking );
+		await userEvent.click( testMode );
+		const save = screen.getByRole( 'button', { name: 'Save' } );
+		await userEvent.click( save );
+
+		expect(
+			await findVisibleText(
+				'The automatic blocking setting could not be saved. The test mode setting could not be saved.'
+			)
+		).toBeVisible();
+		expect( automaticBlocking ).toBeChecked();
+		expect( testMode ).not.toBeChecked();
+		expect( save ).toHaveAttribute( 'aria-disabled', 'true' );
+	} );
+
 	it( 'saves both settings when both changed', async () => {
 		mockedApiFetch
 			.mockResolvedValueOnce( settingsResponse( false ) )

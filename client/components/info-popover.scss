@@ -1,0 +1,22 @@
+.wc-fraud-protection-info-popover__trigger {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: pointer;
+}
+
+// The explanation renders in the portaled Popover, which already supplies a
+// light surface with its own padding and border. Just cap its width and lift it
+// above the WordPress admin chrome: the popover's z-index defaults to `initial`
+// (auto), so admin layers would otherwise paint over it. Scoped through the
+// portal that holds the popover.
+[data-base-ui-portal]:has(.wc-fraud-protection-info-popover) {
+	--wp-ui-popover-z-index: 100001;
+}
+
+.wc-fraud-protection-info-popover {
+	max-width: 320px;
+}

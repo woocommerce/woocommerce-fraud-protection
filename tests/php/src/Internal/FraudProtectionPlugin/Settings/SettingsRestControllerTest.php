@@ -256,17 +256,36 @@ class SettingsRestControllerTest extends \WC_REST_Unit_Test_Case {
 	}
 
 	/**
-	 * @testdox A test mode exemption storage failure returns an error.
+	 * @testdox A test mode exemption storage failure after a stored automatic blocking change returns an error with the stored values.
 	 */
-	public function test_test_mode_exemption_storage_failure_returns_error(): void {
+	public function test_test_mode_exemption_storage_failure_returns_error_with_stored_values(): void {
 		add_filter( 'pre_update_option_' . self::TEST_MODE_OPTION_NAME, '__return_false' );
 
-		$response = $this->server->dispatch( $this->post_request( array( 'test_mode_exemption' => true ) ) );
+		$response = $this->server->dispatch(
+			$this->post_request(
+				array(
+					'automatic_protection' => false,
+					'test_mode_exemption'  => true,
+				)
+			)
+		);
 
 		remove_filter( 'pre_update_option_' . self::TEST_MODE_OPTION_NAME, '__return_false' );
 		$this->assertSame( 500, $response->get_status() );
-		$this->assertSame( 'woocommerce_fraud_protection_setting_not_saved', $response->get_data()['code'] );
-		$this->assertSame( 'The test mode setting could not be saved.', $response->get_data()['message'] );
+		$data = $response->get_data();
+		$this->assertSame( 'woocommerce_fraud_protection_setting_not_saved', $data['code'] );
+		$this->assertSame( 'The test mode setting could not be saved.', $data['message'] );
+		$this->assertSame( 'no', get_option( self::OPTION_NAME ), 'The automatic blocking change was stored before the failure' );
+		$this->assertSame(
+			array(
+				'automatic_protection'            => false,
+				'automatic_protection_opted_out'  => false,
+				'automatic_protection_enabled_at' => null,
+				'test_mode_exemption'             => false,
+			),
+			$data['data']['settings'],
+			'The error must carry the stored values, so the client can show them'
+		);
 	}
 
 	/**

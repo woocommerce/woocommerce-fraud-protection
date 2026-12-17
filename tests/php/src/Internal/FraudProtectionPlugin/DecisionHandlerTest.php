@@ -11,6 +11,7 @@ use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Rules\RuleEvaluator;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\Rule;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\SessionTrigger;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSource;
@@ -700,7 +701,7 @@ class DecisionHandlerTest extends FraudProtectionUnitTestCase {
 		$this->event_recorder
 			->expects( $this->once() )
 			->method( 'record_decision' )
-			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, true );
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, SessionTrigger::TestMode );
 
 		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
 
@@ -723,7 +724,7 @@ class DecisionHandlerTest extends FraudProtectionUnitTestCase {
 		$this->event_recorder
 			->expects( $this->once() )
 			->method( 'record_decision' )
-			->with( $verify_result, FraudDecision::Block, $this->anything(), null, false );
+			->with( $verify_result, FraudDecision::Block, $this->anything(), null, null );
 
 		$result = $this->sut->apply_decision( $verify_result, $session_data, null );
 
@@ -759,7 +760,7 @@ class DecisionHandlerTest extends FraudProtectionUnitTestCase {
 		$this->event_recorder
 			->expects( $this->once() )
 			->method( 'record_decision' )
-			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, true );
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, SessionTrigger::TestMode );
 
 		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
 
@@ -777,7 +778,7 @@ class DecisionHandlerTest extends FraudProtectionUnitTestCase {
 		$this->event_recorder
 			->expects( $this->once() )
 			->method( 'record_decision' )
-			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, false );
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, null );
 
 		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
 
@@ -794,7 +795,7 @@ class DecisionHandlerTest extends FraudProtectionUnitTestCase {
 		$this->event_recorder
 			->expects( $this->once() )
 			->method( 'record_decision' )
-			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, false );
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, null );
 
 		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
 
