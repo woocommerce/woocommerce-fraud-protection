@@ -193,8 +193,24 @@ class DuplicateCheckoutSubmissions {
 				return $supplied_decision;
 			}
 
-			// As a verification would, so the classic checkout order gets this attempt's session ID.
-			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, $session_id );
+			try {
+				// As a verification would, so the classic checkout order gets this attempt's session ID.
+				$this->session_verifier->store_reused_session_id_in_session( $session_id );
+			} catch ( \Throwable $e ) {
+				// The record is already claimed, and the decision doesn't depend on the stored ID.
+				FraudProtectionController::log(
+					'error',
+					'Storing the reused session ID in the WooCommerce session failed; reusing the decision',
+					array(
+						'event_source'      => $source,
+						'session_id'        => $session_id,
+						'hook'              => 'session_id_association',
+						'exception_class'   => $e::class,
+						'exception_message' => $e->getMessage(),
+					),
+					true
+				);
+			}
 
 			FraudProtectionController::log(
 				'info',

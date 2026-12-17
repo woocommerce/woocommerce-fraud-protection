@@ -223,6 +223,64 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox The kept decision is still reused when storing its session ID in the WooCommerce session fails.
+	 */
+	public function test_reused_decision_survives_session_storage_failure(): void {
+		$this->submit( 'session-1' );
+
+		$original_session = WC()->session;
+		// The same customer's session, restored in the finally block below.
+		WC()->session = new class( $original_session->get_customer_id() ) extends \WC_Session_Handler {
+			/**
+			 * Customer ID of the session.
+			 *
+			 * @var string
+			 */
+			private string $session_customer_id;
+
+			/**
+			 * Create a session of the given customer.
+			 *
+			 * @param string $customer_id Customer ID of the session.
+			 */
+			public function __construct( string $customer_id ) {
+				parent::__construct();
+				$this->session_customer_id = $customer_id;
+			}
+
+			/**
+			 * Get the customer ID.
+			 *
+			 * @return string The customer ID.
+			 */
+			public function get_customer_id() {
+				return $this->session_customer_id;
+			}
+
+			/**
+			 * Fail to store any value.
+			 *
+			 * @param string $key   Session key.
+			 * @param mixed  $value Value.
+			 * @throws \RuntimeException Always.
+			 */
+			public function set( $key, $value ) {
+				throw new \RuntimeException( 'Session storage failed' );
+			}
+		};
+
+		try {
+			$decision = $this->submit( 'session-1' );
+		} finally {
+			WC()->session = $original_session;
+		}
+
+		$this->assertSame( FraudDecision::Allow, $decision );
+		$this->assertSame( 1, $this->verifications, 'The repeated submission should not reach the service' );
+		$this->assertLogged( 'error', 'Storing the reused session ID in the WooCommerce session failed' );
+	}
+
+	/**
 	 * @testdox A matching merchant rule still applies to the reused decision.
 	 */
 	public function test_merchant_rule_applies_to_reused_decision(): void {
