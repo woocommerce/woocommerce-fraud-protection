@@ -557,7 +557,7 @@ describe( 'FraudProtectionSettingsPage', () => {
 
 		expect(
 			await findVisibleText(
-				'The automatic blocking setting could not be saved. The test mode setting could not be saved.'
+				'The fraud prevention settings could not be saved. The test mode setting could not be saved.'
 			)
 		).toBeVisible();
 		expect( automaticBlocking ).toBeChecked();
@@ -926,7 +926,7 @@ describe( 'FraudProtectionSettingsPage', () => {
 
 		expect(
 			await findVisibleText(
-				'The automatic blocking setting could not be saved. Try again later.'
+				'The fraud prevention settings could not be saved. Try again later.'
 			)
 		).toBeVisible();
 		expect( checkbox ).toBeEnabled();
@@ -966,7 +966,7 @@ describe( 'FraudProtectionSettingsPage', () => {
 		expect(
 			screen
 				.queryAllByText(
-					'The automatic blocking setting could not be saved. Try again later.',
+					'The fraud prevention settings could not be saved. Try again later.',
 					{ exact: true }
 				)
 				.filter( ( element ) => ! element.hasAttribute( 'aria-live' ) )

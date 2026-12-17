@@ -596,6 +596,38 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A test mode exemption change is still recorded, without the automatic-protection status, when that status can't be read.
+	 */
+	public function test_test_mode_exemption_change_survives_status_read_failure(): void {
+		$this->automatic_protection->method( 'get_status' )->willThrowException( new \RuntimeException( 'Broken option filter' ) );
+		$this->logger->expects( $this->once() )
+			->method( 'log' )
+			->with(
+				'warning',
+				'Unable to collect Fraud Protection telemetry counts.',
+				array(
+					'aggregate'         => 'automatic_protection_status',
+					'exception_class'   => \RuntimeException::class,
+					'exception_message' => 'Broken option filter',
+				)
+			);
+
+		$captured = $this->capture_tracks_event(
+			'wcadmin_fraud_protection_test_mode_exemption_changed',
+			fn() => $this->sut->record_test_mode_exemption_change( TestModeExemptionChange::Enabled, SettingsChangeChannel::Cli )
+		);
+		unset( $captured['feature_email_improvements'] );
+
+		$this->assertSame(
+			array(
+				'state'   => 'enabled',
+				'channel' => 'cli',
+			),
+			$captured
+		);
+	}
+
+	/**
 	 * Provide test mode exemption changes.
 	 *
 	 * @return array<string, array{TestModeExemptionChange, SettingsChangeChannel, SettingStatus}>

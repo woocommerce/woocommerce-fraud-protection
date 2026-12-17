@@ -200,20 +200,26 @@ class SettingsTelemetry {
 	 * Record a confirmed test mode exemption transition.
 	 *
 	 * The automatic-protection status is included because the exemption only
-	 * changes the outcome while automatic protection is enabled.
+	 * changes the outcome while automatic protection is enabled. When it can't
+	 * be read, the event is recorded without it: the setting change it reports
+	 * is already stored.
 	 *
 	 * @param TestModeExemptionChange $change  Setting change.
 	 * @param SettingsChangeChannel   $channel Change channel.
 	 */
 	public function record_test_mode_exemption_change( TestModeExemptionChange $change, SettingsChangeChannel $channel ): void {
-		$this->record_tracks_event(
-			'fraud_protection_test_mode_exemption_changed',
-			array(
-				'state'                       => $change->value,
-				'channel'                     => $channel->value,
-				'automatic_protection_status' => $this->automatic_protection->get_status()->value,
-			)
+		$properties = array(
+			'state'   => $change->value,
+			'channel' => $channel->value,
 		);
+
+		try {
+			$properties['automatic_protection_status'] = $this->automatic_protection->get_status()->value;
+		} catch ( \Throwable $error ) {
+			$this->log_aggregate_failure( 'automatic_protection_status', $error );
+		}
+
+		$this->record_tracks_event( 'fraud_protection_test_mode_exemption_changed', $properties );
 	}
 
 	/**
