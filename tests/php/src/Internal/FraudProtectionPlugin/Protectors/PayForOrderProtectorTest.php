@@ -27,6 +27,7 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionDataCo
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionIdError;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSetting;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSetting;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\VisitorIpResolver;
 use Automattic\WooCommerce\Utilities\OrderUtil;
 
@@ -604,7 +605,7 @@ class PayForOrderProtectorTest extends FraudProtectionUnitTestCase {
 
 		$automatic_protection = new AutomaticProtectionSetting();
 		$decision_handler     = new DecisionHandler();
-		$decision_handler->init( $this->createMock( SessionEventRecorder::class ), $this->createMock( RuleEvaluator::class ), $automatic_protection );
+		$decision_handler->init( $this->createMock( SessionEventRecorder::class ), $this->createMock( RuleEvaluator::class ), $automatic_protection, new TestModeExemptionSetting() );
 
 		$session_verifier = new SessionVerifier();
 		$session_verifier->init(

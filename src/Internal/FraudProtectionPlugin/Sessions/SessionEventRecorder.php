@@ -106,13 +106,17 @@ class SessionEventRecorder {
 	 * column keeps what Blackbox said - the sessions log stores the verdict
 	 * alongside the enforced outcome.
 	 *
-	 * @param VerifyResult  $result           The verify result, carrying the received decision, session ID and risk score.
-	 * @param FraudDecision $applied_decision The decision actually applied to the session, after overrides.
-	 * @param array         $session_data     The session data payload that was sent to the API.
-	 * @param ?Rule         $matched_rule     The merchant rule that decided the outcome, if any.
+	 * When a block decision was not enforced because the payment was made in
+	 * test mode, the row records the {@see SessionTrigger::TestMode} trigger.
+	 *
+	 * @param VerifyResult  $result                The verify result, carrying the received decision, session ID and risk score.
+	 * @param FraudDecision $applied_decision      The decision actually applied to the session, after overrides.
+	 * @param array         $session_data          The session data payload that was sent to the API.
+	 * @param ?Rule         $matched_rule          The merchant rule that decided the outcome, if any.
+	 * @param bool          $allowed_for_test_mode Whether a block decision was not enforced because the payment was made in test mode.
 	 * @return void
 	 */
-	public function record_decision( VerifyResult $result, FraudDecision $applied_decision, array $session_data, ?Rule $matched_rule = null ): void {
+	public function record_decision( VerifyResult $result, FraudDecision $applied_decision, array $session_data, ?Rule $matched_rule = null, bool $allowed_for_test_mode = false ): void {
 		try {
 			if ( ! $this->merchant_lists_feature->is_enabled() ) {
 				return;
@@ -125,7 +129,7 @@ class SessionEventRecorder {
 			}
 
 			$final_status = FraudDecision::Block === $applied_decision ? SessionFinalStatus::Blocked : SessionFinalStatus::Allowed;
-			$event        = $this->build_event( $result, $final_status, $session_data, $matched_rule );
+			$event        = $this->build_event( $result, $final_status, $session_data, $matched_rule, $allowed_for_test_mode );
 
 			if ( ! $this->event_store->record_event( $event ) ) {
 				global $wpdb;
@@ -164,9 +168,10 @@ class SessionEventRecorder {
 	 * @param SessionFinalStatus $final_status The effective outcome after overrides.
 	 * @param array              $session_data The session data payload.
 	 * @param ?Rule              $matched_rule The merchant rule that decided the outcome, if any.
+	 * @param bool               $allowed_for_test_mode Whether a block decision was not enforced because the payment was made in test mode.
 	 * @return array<string, mixed> The event row for {@see SessionEventStore::record_event()}.
 	 */
-	private function build_event( VerifyResult $result, SessionFinalStatus $final_status, array $session_data, ?Rule $matched_rule ): array {
+	private function build_event( VerifyResult $result, SessionFinalStatus $final_status, array $session_data, ?Rule $matched_rule, bool $allowed_for_test_mode ): array {
 		$customer = is_array( $session_data['customer'] ?? null ) ? $session_data['customer'] : array();
 		$billing  = is_array( $customer['billing_address'] ?? null ) ? $customer['billing_address'] : array();
 		$session  = is_array( $session_data['session'] ?? null ) ? $session_data['session'] : array();
@@ -187,6 +192,8 @@ class SessionEventRecorder {
 		// takes precedence: it decided the outcome whatever the verify did.
 		if ( ! is_null( $matched_rule ) ) {
 			$trigger = FraudDecision::Allow === $matched_rule->action ? SessionTrigger::AllowRule : SessionTrigger::BlockRule;
+		} elseif ( $allowed_for_test_mode ) {
+			$trigger = SessionTrigger::TestMode;
 		} elseif ( VerifyResultOrigin::RequestRejected === $result->origin ) {
 			$trigger = SessionTrigger::RequestRejected;
 		} else {

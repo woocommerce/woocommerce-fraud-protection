@@ -19,6 +19,8 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\MerchantFacin
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingStatus;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingsChangeChannel;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingsTelemetry;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionChange;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSetting;
 
 /**
  * Tests for SettingsTelemetry.
@@ -38,6 +40,9 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 	/** @var AutomaticProtectionSetting&\PHPUnit\Framework\MockObject\MockObject */
 	private $automatic_protection;
 
+	/** @var TestModeExemptionSetting&\PHPUnit\Framework\MockObject\MockObject */
+	private $test_mode_exemption;
+
 	/** @var SessionEventStore&\PHPUnit\Framework\MockObject\MockObject */
 	private $session_event_store;
 
@@ -54,11 +59,13 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 		parent::setUp();
 		$this->merchant_facing_features_gate = $this->createMock( MerchantFacingFeaturesGate::class );
 		$this->automatic_protection          = $this->createMock( AutomaticProtectionSetting::class );
-		$this->session_event_store           = $this->createMock( SessionEventStore::class );
-		$this->rule_store                    = $this->createMock( RuleStore::class );
-		$this->logger                        = $this->createMock( FraudProtectionLogger::class );
-		$this->sut                           = new SettingsTelemetry();
-		$this->sut->init( $this->merchant_facing_features_gate, $this->automatic_protection, $this->session_event_store, $this->rule_store, $this->logger );
+		$this->test_mode_exemption           = $this->createMock( TestModeExemptionSetting::class );
+		$this->test_mode_exemption->method( 'get_status' )->willReturn( SettingStatus::DefaultDisabled );
+		$this->session_event_store = $this->createMock( SessionEventStore::class );
+		$this->rule_store          = $this->createMock( RuleStore::class );
+		$this->logger              = $this->createMock( FraudProtectionLogger::class );
+		$this->sut                 = new SettingsTelemetry();
+		$this->sut->init( $this->merchant_facing_features_gate, $this->automatic_protection, $this->test_mode_exemption, $this->session_event_store, $this->rule_store, $this->logger );
 	}
 
 	/**
@@ -88,6 +95,24 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( 'default_disabled', $plugin['automatic_protection_status'] );
 		$this->assertSame( 'none', $plugin['automatic_protection_source'] );
 		$this->assertNull( $plugin['automatic_protection_opted_out_at'] );
+		$this->assertSame( 'default_disabled', $plugin['test_mode_exemption_status'] );
+	}
+
+	/**
+	 * @testdox Tracker data reports an enabled test mode exemption.
+	 */
+	public function test_tracker_reports_enabled_test_mode_exemption(): void {
+		$this->stub_default_tracker_counts();
+		$this->merchant_facing_features_gate->method( 'get_status' )->willReturn( SettingStatus::DefaultEnabled );
+		$this->automatic_protection->method( 'get_status' )->willReturn( SettingStatus::DefaultEnabled );
+		$this->automatic_protection->method( 'get_source' )->willReturn( AutomaticProtectionSource::AutoEnroll );
+		$test_mode_exemption = $this->createMock( TestModeExemptionSetting::class );
+		$test_mode_exemption->method( 'get_status' )->willReturn( SettingStatus::Enabled );
+		$this->sut->init( $this->merchant_facing_features_gate, $this->automatic_protection, $test_mode_exemption, $this->session_event_store, $this->rule_store, $this->logger );
+
+		$plugin = $this->sut->add_tracker_data( array() )['extensions']['woocommerce_fraud_protection'];
+
+		$this->assertSame( 'enabled', $plugin['test_mode_exemption_status'] );
 	}
 
 	/**
@@ -150,6 +175,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 			'automatic_protection_status'       => 'default_disabled',
 			'automatic_protection_source'       => 'none',
 			'automatic_protection_opted_out_at' => null,
+			'test_mode_exemption_status'        => 'default_disabled',
 			'automatic_blocks_suppressed_30d'   => 0,
 			'automatic_blocks_applied_30d'      => 0,
 			'allow_rule_matches_30d'            => 0,
@@ -158,6 +184,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 			'automatic_allows_applied_30d'      => 0,
 			'verify_errors_30d'                 => 0,
 			'requests_rejected_30d'             => 0,
+			'test_mode_allows_30d'              => 0,
 			'allow_rules_total'                 => 0,
 			'block_rules_total'                 => 0,
 		);
@@ -266,6 +293,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 				'automatic_allows_applied_30d' => 22,
 				'verify_errors_30d'            => 23,
 				'requests_rejected_30d'        => 24,
+				'test_mode_allows_30d'         => 25,
 			)
 		);
 		$this->rule_store->method( 'get_active_counts' )->willReturn(
@@ -284,6 +312,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( 22, $plugin['automatic_allows_applied_30d'] );
 		$this->assertSame( 23, $plugin['verify_errors_30d'] );
 		$this->assertSame( 24, $plugin['requests_rejected_30d'] );
+		$this->assertSame( 25, $plugin['test_mode_allows_30d'] );
 		$this->assertSame( 2, $plugin['allow_rules_total'] );
 		$this->assertSame( 1, $plugin['block_rules_total'] );
 	}
@@ -324,6 +353,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 					'automatic_allows_applied_30d' => 22,
 					'verify_errors_30d'            => 23,
 					'requests_rejected_30d'        => 24,
+					'test_mode_allows_30d'         => 25,
 				)
 			);
 		}
@@ -344,7 +374,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( 'disabled', $plugin['merchant_facing_features_status'] );
 		$this->assertSame( 'enabled', $plugin['automatic_protection_status'] );
 		$this->assertSame( 'manual', $plugin['automatic_protection_source'] );
-		$count_keys = array( 'automatic_blocks_suppressed_30d', 'automatic_blocks_applied_30d', 'allow_rule_matches_30d', 'block_rule_matches_30d', 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d', 'allow_rules_total', 'block_rules_total' );
+		$count_keys = array( 'automatic_blocks_suppressed_30d', 'automatic_blocks_applied_30d', 'allow_rule_matches_30d', 'block_rule_matches_30d', 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d', 'test_mode_allows_30d', 'allow_rules_total', 'block_rules_total' );
 		foreach ( $count_keys as $key ) {
 			if ( in_array( $key, $missing_keys, true ) ) {
 				$this->assertArrayNotHasKey( $key, $plugin );
@@ -362,7 +392,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 	public function tracker_failure_provider(): array {
 		return array(
 			'performance query' => array( 'performance', array( 'automatic_blocks_suppressed_30d', 'automatic_blocks_applied_30d', 'allow_rule_matches_30d', 'block_rule_matches_30d' ) ),
-			'tracker query'     => array( 'tracker', array( 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d' ) ),
+			'tracker query'     => array( 'tracker', array( 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d', 'test_mode_allows_30d' ) ),
 			'rule query'        => array( 'rules', array( 'allow_rules_total', 'block_rules_total' ) ),
 		);
 	}
@@ -538,6 +568,47 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox Test mode exemption changes use the exact event and properties.
+	 *
+	 * @dataProvider exemption_change_provider
+	 *
+	 * @param TestModeExemptionChange $change            Setting change.
+	 * @param SettingsChangeChannel   $channel           Change channel.
+	 * @param SettingStatus           $automatic_status  Automatic-protection status.
+	 */
+	public function test_test_mode_exemption_change_uses_exact_event_properties( TestModeExemptionChange $change, SettingsChangeChannel $channel, SettingStatus $automatic_status ): void {
+		$this->automatic_protection->method( 'get_status' )->willReturn( $automatic_status );
+
+		$captured = $this->capture_tracks_event(
+			'wcadmin_fraud_protection_test_mode_exemption_changed',
+			fn() => $this->sut->record_test_mode_exemption_change( $change, $channel )
+		);
+		unset( $captured['feature_email_improvements'] );
+
+		$this->assertSame(
+			array(
+				'state'                       => $change->value,
+				'channel'                     => $channel->value,
+				'automatic_protection_status' => $automatic_status->value,
+			),
+			$captured
+		);
+	}
+
+	/**
+	 * Provide test mode exemption changes.
+	 *
+	 * @return array<string, array{TestModeExemptionChange, SettingsChangeChannel, SettingStatus}>
+	 */
+	public function exemption_change_provider(): array {
+		return array(
+			'enabled from settings' => array( TestModeExemptionChange::Enabled, SettingsChangeChannel::Settings, SettingStatus::DefaultEnabled ),
+			'disabled from CLI'     => array( TestModeExemptionChange::Disabled, SettingsChangeChannel::Cli, SettingStatus::Enabled ),
+			'reset from CLI'        => array( TestModeExemptionChange::Reset, SettingsChangeChannel::Cli, SettingStatus::Disabled ),
+		);
+	}
+
+	/**
 	 * @testdox Rule changes use the exact event and bounded properties.
 	 */
 	public function test_rule_change_uses_exact_event_properties(): void {
@@ -701,6 +772,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 				'automatic_allows_applied_30d' => 0,
 				'verify_errors_30d'            => 0,
 				'requests_rejected_30d'        => 0,
+				'test_mode_allows_30d'         => 0,
 			)
 		);
 		$this->rule_store->method( 'get_active_counts' )->willReturn(

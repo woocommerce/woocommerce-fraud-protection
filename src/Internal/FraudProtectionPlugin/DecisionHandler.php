@@ -8,6 +8,7 @@ declare( strict_types=1 );
 namespace Automattic\WooCommerce\Internal\FraudProtectionPlugin;
 
 use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
+use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMode;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Rules\RuleEvaluator;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\Rule;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
@@ -15,6 +16,7 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventR
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSource;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSetting;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingStatus;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSetting;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -24,7 +26,7 @@ defined( 'ABSPATH' ) || exit;
  * This class is responsible for:
  * - Evaluating the merchant ruleset against the session
  * - Validating decisions and applying extension override filters for whitelisting
- * - Applying the automatic-protection setting
+ * - Applying the automatic-protection setting and its test mode exemption
  * - Recording actionable verdicts into the sessions log via SessionEventRecorder
  *
  * Stateless by design: the returned decision applies only to the current
@@ -63,6 +65,13 @@ class DecisionHandler {
 	private AutomaticProtectionSetting $automatic_protection;
 
 	/**
+	 * Test mode exemption setting.
+	 *
+	 * @var TestModeExemptionSetting
+	 */
+	private TestModeExemptionSetting $test_mode_exemption;
+
+	/**
 	 * Initialize with dependencies.
 	 *
 	 * @internal
@@ -70,11 +79,13 @@ class DecisionHandler {
 	 * @param SessionEventRecorder       $event_recorder       The session event recorder instance.
 	 * @param RuleEvaluator              $rule_evaluator       The rule evaluator instance.
 	 * @param AutomaticProtectionSetting $automatic_protection Automatic-protection setting.
+	 * @param TestModeExemptionSetting   $test_mode_exemption  Test mode exemption setting.
 	 */
-	final public function init( SessionEventRecorder $event_recorder, RuleEvaluator $rule_evaluator, AutomaticProtectionSetting $automatic_protection ): void {
+	final public function init( SessionEventRecorder $event_recorder, RuleEvaluator $rule_evaluator, AutomaticProtectionSetting $automatic_protection, TestModeExemptionSetting $test_mode_exemption ): void {
 		$this->event_recorder       = $event_recorder;
 		$this->rule_evaluator       = $rule_evaluator;
 		$this->automatic_protection = $automatic_protection;
+		$this->test_mode_exemption  = $test_mode_exemption;
 	}
 
 	/**
@@ -137,7 +148,10 @@ class DecisionHandler {
 	 * 2. Coerce non-actionable decisions to Allow
 	 * 3. Apply the `woocommerce_fraud_protection_automated_decision` filter for overrides
 	 * 4. Validate the filtered decision (third-party filters may return invalid values)
-	 * 5. Apply the automatic-protection setting
+	 * 5. Apply the automatic-protection setting, then its test mode exemption:
+	 *    a block is not enforced while automatic protection is disabled, or when
+	 *    the merchant exempted test mode and the resolved payment data reports
+	 *    the gateway's test mode
 	 * 6. Record the received decision into the sessions log (fail-open)
 	 *
 	 * @param VerifyResult         $result       The verify result from the API.
@@ -280,9 +294,20 @@ class DecisionHandler {
 			$decision = FraudDecision::Allow;
 		}
 
+		$allowed_for_test_mode = false;
+		if ( FraudDecision::Block === $decision && $this->is_exempt_test_mode_payment( $session_data ) ) {
+			FraudProtectionController::log(
+				'info',
+				'The payment was made in test mode and test mode payments are exempt from automatic blocking: suppressing the "block" decision and allowing the session.',
+				$log_context
+			);
+			$decision              = FraudDecision::Allow;
+			$allowed_for_test_mode = true;
+		}
+
 		// Record the received decision (not the enforcement outcome), so suppressed
 		// blocks and challenges are recorded faithfully. The recorder is fail-open.
-		$this->event_recorder->record_decision( $result, $decision, $session_data );
+		$this->event_recorder->record_decision( $result, $decision, $session_data, null, $allowed_for_test_mode );
 
 		return $decision;
 	}
@@ -394,6 +419,31 @@ class DecisionHandler {
 		}
 
 		return $matched_rule->action;
+	}
+
+	/**
+	 * Check whether the attempt is a test mode payment that automatic blocking skips.
+	 *
+	 * Only a transaction mode that the resolved payment data reports as test counts:
+	 * an unknown mode, or session data without resolved payment data, keeps the
+	 * attempt protected. The mode comes from the gateway's configuration on this
+	 * server, through its compatibility layer or its own payment data resolver,
+	 * never from the request.
+	 *
+	 * @param array<string, mixed> $session_data The collected session data.
+	 * @return bool
+	 */
+	private function is_exempt_test_mode_payment( array $session_data ): bool {
+		if ( ! $this->test_mode_exemption->is_enabled() ) {
+			return false;
+		}
+
+		$payment = $session_data['payment'] ?? null;
+		if ( ! is_array( $payment ) ) {
+			return false;
+		}
+
+		return PaymentMode::Test->value === ( $payment['transaction_mode'] ?? null );
 	}
 
 	/**

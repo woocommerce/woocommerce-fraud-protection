@@ -15,10 +15,12 @@ defined( 'ABSPATH' ) || exit;
  * Merchant-facing outcome of a recorded checkout attempt.
  *
  * The outcome is derived from the recorded event rather than stored: a
- * merchant rule trigger wins, then the enforced status, then the received
- * decision. A received block that was not enforced reads as "flagged by
- * fraud prevention", and every other allowed attempt (genuine allows,
- * fail-open verifies and non-actionable decisions) reads as plain "allowed".
+ * merchant rule trigger wins, then the test mode trigger, then the enforced
+ * status, then the received decision. A block decision that was not enforced
+ * because the payment was made in test mode reads as "allowed in test mode",
+ * any other received block that was not enforced reads as "flagged by fraud
+ * prevention", and every other allowed attempt (genuine allows, fail-open
+ * verifies and non-actionable decisions) reads as plain "allowed".
  *
  * {@see from_row()} and {@see sql_condition()} must stay equivalent: the
  * first labels a loaded row, the second filters and counts rows in SQL.
@@ -40,6 +42,9 @@ enum SessionOutcome: string {
 	/** A block was received but not enforced, so the attempt was allowed but flagged. */
 	case FlaggedByFraudPrevention = 'flagged_by_fraud_prevention';
 
+	/** A block decision was not enforced because the payment was made in test mode. */
+	case AllowedInTestMode = 'allowed_in_test_mode';
+
 	/**
 	 * Derive the outcome of a sessions table row.
 	 *
@@ -55,6 +60,10 @@ enum SessionOutcome: string {
 
 		if ( SessionTrigger::BlockRule->value === $trigger ) {
 			return self::BlockedByRules;
+		}
+
+		if ( SessionTrigger::TestMode->value === $trigger ) {
+			return self::AllowedInTestMode;
 		}
 
 		if ( SessionFinalStatus::Blocked->value === ( $row['final_status'] ?? null ) ) {
@@ -73,16 +82,17 @@ enum SessionOutcome: string {
 	 * @return string
 	 */
 	public function sql_condition(): string {
-		$no_rule_trigger = sprintf( "trigger_type NOT IN ('%s', '%s')", SessionTrigger::AllowRule->value, SessionTrigger::BlockRule->value );
-		$not_blocked     = sprintf( "final_status <> '%s'", SessionFinalStatus::Blocked->value );
+		$no_override_trigger = sprintf( "trigger_type NOT IN ('%s', '%s', '%s')", SessionTrigger::AllowRule->value, SessionTrigger::BlockRule->value, SessionTrigger::TestMode->value );
+		$not_blocked         = sprintf( "final_status <> '%s'", SessionFinalStatus::Blocked->value );
 
 		// phpcs:ignore PHPCompatibility.Variables.ForbiddenThisUseContexts.OutsideObjectContext -- Enum cases are objects; the sniff predates enums.
 		return match ( $this ) {
 			self::AllowedByRules           => sprintf( "trigger_type = '%s'", SessionTrigger::AllowRule->value ),
 			self::BlockedByRules           => sprintf( "trigger_type = '%s'", SessionTrigger::BlockRule->value ),
-			self::BlockedAutomatically     => sprintf( "%s AND final_status = '%s'", $no_rule_trigger, SessionFinalStatus::Blocked->value ),
-			self::FlaggedByFraudPrevention => sprintf( "%s AND %s AND decision = '%s'", $no_rule_trigger, $not_blocked, FraudDecision::Block->value ),
-			self::Allowed                  => sprintf( "%s AND %s AND decision <> '%s'", $no_rule_trigger, $not_blocked, FraudDecision::Block->value ),
+			self::AllowedInTestMode        => sprintf( "trigger_type = '%s'", SessionTrigger::TestMode->value ),
+			self::BlockedAutomatically     => sprintf( "%s AND final_status = '%s'", $no_override_trigger, SessionFinalStatus::Blocked->value ),
+			self::FlaggedByFraudPrevention => sprintf( "%s AND %s AND decision = '%s'", $no_override_trigger, $not_blocked, FraudDecision::Block->value ),
+			self::Allowed                  => sprintf( "%s AND %s AND decision <> '%s'", $no_override_trigger, $not_blocked, FraudDecision::Block->value ),
 		};
 	}
 }

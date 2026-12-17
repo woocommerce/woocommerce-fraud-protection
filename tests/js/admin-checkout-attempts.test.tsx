@@ -344,18 +344,40 @@ describe( 'checkout attempts outcomes', () => {
 			'Blocked by rules'
 		);
 		expect( getOutcomeLabel( 'blocked_automatically' ) ).toBe( 'Blocked' );
+		expect( getOutcomeLabel( 'allowed_in_test_mode' ) ).toBe(
+			'Allowed, test mode'
+		);
 
 		const options = getOutcomeOptions();
-		expect( options ).toHaveLength( 5 );
+		expect( options ).toHaveLength( 6 );
 		expect( options.map( ( option ) => option.value ) ).toEqual(
 			expect.arrayContaining( [
 				'allowed',
 				'allowed_by_rules',
 				'flagged_by_fraud_prevention',
+				'allowed_in_test_mode',
 				'blocked_automatically',
 				'blocked_by_rules',
 			] )
 		);
+	} );
+
+	it( 'shows a test mode allow apart from a flagged attempt, with an info control', async () => {
+		render( <OutcomeBadge outcome="allowed_in_test_mode" /> );
+		expect( screen.getByText( 'Allowed' ) ).toBeInTheDocument();
+		expect( screen.getByText( 'Test mode' ) ).toBeInTheDocument();
+		expect( screen.queryByText( 'Flagged' ) ).not.toBeInTheDocument();
+		const infoControl = screen.getByRole( 'button', {
+			name: 'Why was this allowed?',
+		} );
+		await userEvent.tab();
+		expect( infoControl ).toHaveFocus();
+		await userEvent.keyboard( '{Enter}' );
+		expect(
+			await screen.findByText(
+				'Flagged but not blocked because the payment was made in test mode, and automatic blocking was set to skip test mode payments.'
+			)
+		).toBeInTheDocument();
 	} );
 
 	it( 'explains an automatic block with an info control', async () => {

@@ -9,7 +9,16 @@ export type Settings = {
 	// GMT datetime (RFC3339 without offset) protection was last turned on, or
 	// null when off.
 	automatic_protection_enabled_at: string | null;
+	// Whether automatic blocking skips payments made while the payment method
+	// is in test mode.
+	test_mode_exemption: boolean;
 };
+
+// The settings that the settings endpoint accepts.
+type EditableSettings = Pick<
+	Settings,
+	'automatic_protection' | 'test_mode_exemption'
+>;
 
 export type Performance = {
 	flagged_by_fraud_prevention: number;
@@ -40,6 +49,7 @@ type Action =
 	| { type: 'RECEIVE_SETTINGS'; settings: Settings }
 	| { type: 'RECEIVE_SETTINGS_RESPONSE'; response: SettingsResponse }
 	| { type: 'SET_AUTOMATIC_PROTECTION'; value: boolean }
+	| { type: 'SET_TEST_MODE_EXEMPTION'; value: boolean }
 	| { type: 'SET_ERROR'; error: SettingsError }
 	| { type: 'SET_IS_SAVING'; isSaving: boolean };
 
@@ -87,6 +97,7 @@ const reducer = ( state = DEFAULT_STATE, action: Action ): State => {
 					action.response.automatic_protection_opted_out,
 				automatic_protection_enabled_at:
 					action.response.automatic_protection_enabled_at,
+				test_mode_exemption: action.response.test_mode_exemption,
 			};
 
 			return {
@@ -104,6 +115,17 @@ const reducer = ( state = DEFAULT_STATE, action: Action ): State => {
 					? {
 							...state.current,
 							automatic_protection: action.value,
+					  }
+					: null,
+				error: null,
+			};
+		case 'SET_TEST_MODE_EXEMPTION':
+			return {
+				...state,
+				current: state.current
+					? {
+							...state.current,
+							test_mode_exemption: action.value,
 					  }
 					: null,
 				error: null,
@@ -130,33 +152,58 @@ const actions = {
 	setAutomaticProtection( value: boolean ): Action {
 		return { type: 'SET_AUTOMATIC_PROTECTION', value };
 	},
+	setTestModeExemption( value: boolean ): Action {
+		return { type: 'SET_TEST_MODE_EXEMPTION', value };
+	},
 	setError( error: SettingsError ): Action {
 		return { type: 'SET_ERROR', error };
 	},
 	setIsSaving( isSaving: boolean ): Action {
 		return { type: 'SET_IS_SAVING', isSaving };
 	},
-	// Save the automatic-protection setting. With no argument it saves the store's
-	// current value (the settings page's dirty edit); with `overrides` it saves
-	// the given value directly, which lets other surfaces — such as the checkout
-	// attempts list's enable drawer — turn the setting on and update the shared
+	// Save the editable settings. With no argument it saves the store's changed
+	// values (the settings page's dirty edit); with `overrides` it saves only the
+	// given values, which lets other surfaces — such as the checkout attempts
+	// list's enable drawer — turn automatic blocking on and update the shared
 	// store from the response, so every view stays in sync without a reload.
 	saveSettings:
-		( overrides?: Partial< Settings > ) =>
+		( overrides?: Partial< EditableSettings > ) =>
 		async ( { dispatch, select }: StoreCallback ) => {
 			if ( select.isSaving() ) {
 				return false;
 			}
 
-			let automaticProtection: boolean;
-			if ( typeof overrides?.automatic_protection === 'boolean' ) {
-				automaticProtection = overrides.automatic_protection;
-			} else {
-				const settings = select.getSettings();
-				if ( ! settings || ! select.isDirty() ) {
+			let data: Partial< EditableSettings >;
+			if ( overrides ) {
+				data = {};
+				if ( typeof overrides.automatic_protection === 'boolean' ) {
+					data.automatic_protection = overrides.automatic_protection;
+				}
+				if ( typeof overrides.test_mode_exemption === 'boolean' ) {
+					data.test_mode_exemption = overrides.test_mode_exemption;
+				}
+				if ( Object.keys( data ).length === 0 ) {
 					return false;
 				}
-				automaticProtection = settings.automatic_protection;
+			} else {
+				const settings = select.getSettings();
+				const saved = select.getSavedSettings();
+				if ( ! settings || ! saved || ! select.isDirty() ) {
+					return false;
+				}
+				// Send only the changed settings: saving automatic blocking again
+				// would turn its default into an explicit choice.
+				data = {};
+				if (
+					settings.automatic_protection !== saved.automatic_protection
+				) {
+					data.automatic_protection = settings.automatic_protection;
+				}
+				if (
+					settings.test_mode_exemption !== saved.test_mode_exemption
+				) {
+					data.test_mode_exemption = settings.test_mode_exemption;
+				}
 			}
 
 			dispatch.setIsSaving( true );
@@ -166,9 +213,7 @@ const actions = {
 				const response = await apiFetch< Settings >( {
 					path: SETTINGS_PATH,
 					method: 'POST',
-					data: {
-						automatic_protection: automaticProtection,
-					},
+					data,
 				} );
 				dispatch.receiveSettings( response );
 				return true;
@@ -204,14 +249,17 @@ const selectors = {
 		return (
 			state.saved !== null &&
 			state.current !== null &&
-			state.saved.automatic_protection !==
-				state.current.automatic_protection
+			( state.saved.automatic_protection !==
+				state.current.automatic_protection ||
+				state.saved.test_mode_exemption !==
+					state.current.test_mode_exemption )
 		);
 	},
 };
 
 type StoreSelectors = {
 	getSettings: () => Settings | null;
+	getSavedSettings: () => Settings | null;
 	getError: () => SettingsError;
 	getPerformance: () => Performance | null;
 	isSaving: () => boolean;
@@ -223,6 +271,7 @@ type StoreActions = {
 	receiveSettings: ( settings: Settings ) => void;
 	receiveSettingsResponse: ( response: SettingsResponse ) => void;
 	setAutomaticProtection: ( value: boolean ) => void;
+	setTestModeExemption: ( value: boolean ) => void;
 	setError: ( error: SettingsError ) => void;
 	setIsSaving: ( isSaving: boolean ) => void;
 };

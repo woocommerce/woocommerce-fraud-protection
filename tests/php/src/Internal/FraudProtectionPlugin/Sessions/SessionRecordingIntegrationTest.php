@@ -10,6 +10,8 @@ namespace Automattic\WooCommerce\Tests\Internal\FraudProtectionPlugin\Sessions;
 use Automattic\WooCommerce\FraudProtection\SessionVerifier;
 use Automattic\WooCommerce\FraudProtection\SessionIdNormalizer;
 use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
+use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMethodData;
+use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMode;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ApiClient;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Database\SchemaManager;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
@@ -17,6 +19,7 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\PaymentDataResolver;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Rules\RuleStore;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionDataCollector;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSetting;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSetting;
 use Automattic\WooCommerce\FraudProtection\Tests\FraudProtectionUnitTestCase;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\VisitorIpResolver;
 
@@ -59,7 +62,9 @@ class SessionRecordingIntegrationTest extends FraudProtectionUnitTestCase {
 		$wpdb->query( 'DROP TABLE IF EXISTS ' . $schema_manager->get_rules_table_name() );
 		delete_option( SchemaManager::DB_VERSION_OPTION );
 		wc_get_container()->get( AutomaticProtectionSetting::class )->reset();
+		wc_get_container()->get( TestModeExemptionSetting::class )->reset();
 		remove_all_filters( 'woocommerce_fraud_protection_automated_decision' );
+		remove_all_filters( 'woocommerce_fraud_protection_resolved_payment_data' );
 
 		if ( function_exists( 'WC' ) && WC()->session instanceof \WC_Session ) {
 			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
@@ -194,6 +199,54 @@ class SessionRecordingIntegrationTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( 'blackbox', $row['trigger_type'] );
 		$this->assertSame( 'blocks_checkout', $row['source'] );
 		$this->assertSame( 0.87, (float) $row['risk_score'] );
+	}
+
+	/**
+	 * @testdox A block for a payment that its gateway reports in test mode is allowed and recorded under the test_mode trigger when test mode is exempt.
+	 * @dataProvider transaction_mode_provider
+	 *
+	 * @param PaymentMode   $mode              The transaction mode the gateway reports.
+	 * @param bool          $exemption_enabled Whether the merchant exempted test mode.
+	 * @param FraudDecision $expected_decision The expected decision.
+	 * @param string        $expected_status   The expected recorded final status.
+	 * @param string        $expected_trigger  The expected recorded trigger.
+	 */
+	public function test_test_mode_payment_exemption_is_applied_and_recorded( PaymentMode $mode, bool $exemption_enabled, FraudDecision $expected_decision, string $expected_status, string $expected_trigger ): void {
+		wc_get_container()->get( AutomaticProtectionSetting::class )->set_enabled( true );
+		wc_get_container()->get( TestModeExemptionSetting::class )->set_enabled( $exemption_enabled );
+		add_filter(
+			'woocommerce_fraud_protection_resolved_payment_data',
+			fn( PaymentMethodData $resolved ) => $resolved->with_transaction_mode( $mode )
+		);
+		$verifier = $this->a_session_verifier_receiving(
+			array(
+				'session_id' => 'integration-test-mode-session',
+				'decision'   => 'block',
+			)
+		);
+
+		$decision = $verifier->verify_session( 'integration-test-mode-session', 'blocks_checkout', 0, array( 'payment_method' => 'my_gateway' ) );
+
+		$this->assertSame( $expected_decision, $decision );
+		$row = $this->latest_row_for( 'integration-test-mode-session' );
+		$this->assertNotNull( $row );
+		$this->assertSame( 'block', $row['decision'] );
+		$this->assertSame( $expected_status, $row['final_status'] );
+		$this->assertSame( $expected_trigger, $row['trigger_type'] );
+	}
+
+	/**
+	 * Transaction modes and exemption states with their expected outcome.
+	 *
+	 * @return array<string, array{PaymentMode, bool, FraudDecision, string, string}>
+	 */
+	public function transaction_mode_provider(): array {
+		return array(
+			'test mode, exempt'     => array( PaymentMode::Test, true, FraudDecision::Allow, 'allowed', 'test_mode' ),
+			'test mode, not exempt' => array( PaymentMode::Test, false, FraudDecision::Block, 'blocked', 'blackbox' ),
+			'live mode, exempt'     => array( PaymentMode::Live, true, FraudDecision::Block, 'blocked', 'blackbox' ),
+			'unknown mode, exempt'  => array( PaymentMode::Unknown, true, FraudDecision::Block, 'blocked', 'blackbox' ),
+		);
 	}
 
 	/**

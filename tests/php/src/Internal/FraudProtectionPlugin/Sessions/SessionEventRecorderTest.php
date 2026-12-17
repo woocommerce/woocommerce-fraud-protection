@@ -123,9 +123,10 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 	 * @param FraudDecision $applied      The decision actually applied.
 	 * @param ?array        $payload      The session data payload (defaults to {@see a_session_data_payload()}).
 	 * @param ?Rule         $matched_rule The merchant rule that decided the outcome, if any.
+	 * @param bool          $allowed_for_test_mode Whether a block decision was not enforced because the payment was made in test mode.
 	 * @return ?array The captured event row.
 	 */
-	private function record_result_and_capture( VerifyResult $result, FraudDecision $applied, ?array $payload = null, ?Rule $matched_rule = null ): ?array {
+	private function record_result_and_capture( VerifyResult $result, FraudDecision $applied, ?array $payload = null, ?Rule $matched_rule = null, bool $allowed_for_test_mode = false ): ?array {
 		$captured = null;
 		$this->event_store
 			->method( 'record_event' )
@@ -136,7 +137,7 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 				}
 			);
 
-		$this->sut->record_decision( $result, $applied, $payload ?? $this->a_session_data_payload(), $matched_rule );
+		$this->sut->record_decision( $result, $applied, $payload ?? $this->a_session_data_payload(), $matched_rule, $allowed_for_test_mode );
 
 		return $captured;
 	}
@@ -307,6 +308,48 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( 'block', $captured['decision'] );
 		$this->assertSame( 'allowed', $captured['final_status'] );
 		$this->assertSame( 'request_rejected', $captured['trigger_type'] );
+	}
+
+	/**
+	 * @testdox Should record a block not enforced for a test mode payment under the test_mode trigger, keeping the received block.
+	 * @dataProvider exemptable_block_provider
+	 *
+	 * @param VerifyResult $result The verify result.
+	 */
+	public function test_records_test_mode_trigger( VerifyResult $result ): void {
+		$captured = $this->record_result_and_capture( $result, FraudDecision::Allow, null, null, true );
+
+		$this->assertSame( 'block', $captured['decision'] );
+		$this->assertSame( 'allowed', $captured['final_status'] );
+		$this->assertSame( 'test_mode', $captured['trigger_type'] );
+		$this->assertNull( $captured['matched_rule_id'] );
+	}
+
+	/**
+	 * Received blocks that a test mode payment can be exempted from.
+	 *
+	 * @return array<string, array{VerifyResult}>
+	 */
+	public function exemptable_block_provider(): array {
+		return array(
+			'service block'    => array( VerifyResult::create( FraudDecision::Block, 'session-xyz', 0.87 ) ),
+			'rejected request' => array( VerifyResult::request_rejected() ),
+		);
+	}
+
+	/**
+	 * @testdox Should let a matched rule take priority over the test_mode trigger.
+	 */
+	public function test_matched_rule_trigger_takes_precedence_over_test_mode(): void {
+		$captured = $this->record_result_and_capture(
+			$this->a_verify_result( FraudDecision::Block ),
+			FraudDecision::Block,
+			null,
+			$this->a_matching_rule( FraudDecision::Block ),
+			true
+		);
+
+		$this->assertSame( 'block_rule', $captured['trigger_type'] );
 	}
 
 	/**

@@ -22,6 +22,10 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProt
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\MerchantFacingFeaturesGate;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingStatus;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingsChangeChannel;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingsTelemetry;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionChange;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSetting;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSettingUpdater;
 use Automattic\WooCommerce\Proxies\LegacyProxy;
 use WP_CLI;
 
@@ -68,6 +72,15 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 
 	/** @var GatewayNativeSupport&\PHPUnit\Framework\MockObject\MockObject */
 	private $native_support;
+
+	/** @var TestModeExemptionSetting */
+	private $test_mode_exemption;
+
+	/** @var SettingsTelemetry&\PHPUnit\Framework\MockObject\MockObject */
+	private $telemetry;
+
+	/** @var TestModeExemptionSettingUpdater */
+	private $test_mode_exemption_updater;
 
 	/** @var array<string, callable> */
 	private array $wp_cli_hooks;
@@ -151,6 +164,11 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 		$this->payment_attempts_commands     = $this->createMock( PaymentAttemptsCommands::class );
 		$this->native_support                = $this->createMock( GatewayNativeSupport::class );
 		$this->native_support->method( 'get_declarations' )->willReturn( array() );
+		$this->test_mode_exemption = new TestModeExemptionSetting();
+		$this->test_mode_exemption->reset();
+		$this->telemetry                   = $this->createMock( SettingsTelemetry::class );
+		$this->test_mode_exemption_updater = new TestModeExemptionSettingUpdater();
+		$this->test_mode_exemption_updater->init( $this->test_mode_exemption, $this->telemetry );
 		$this->sut = new FraudProtectionCommands();
 		$this->sut->init(
 			$this->schema_manager,
@@ -162,7 +180,9 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 			$this->custom_rules_commands,
 			$this->payment_attempts_commands,
 			$this->native_support,
-			new ExtensionNativeSupport()
+			new ExtensionNativeSupport(),
+			$this->test_mode_exemption,
+			$this->test_mode_exemption_updater
 		);
 	}
 
@@ -214,6 +234,7 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 			array(
 				'wc fraud-protection merchant-facing-features set',
 				'wc fraud-protection automatic-protection set',
+				'wc fraud-protection test-mode-exemption set',
 				'wc fraud-protection status',
 				'wc fraud-protection native-integrations list',
 				'wc fraud-protection database install',
@@ -321,6 +342,66 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox The test mode exemption CLI values store, clear and report the setting.
+	 */
+	public function test_test_mode_exemption_set_stores_each_value(): void {
+		$recorded = array();
+		$this->telemetry->method( 'record_test_mode_exemption_change' )->willReturnCallback(
+			function ( TestModeExemptionChange $change, SettingsChangeChannel $channel ) use ( &$recorded ): void {
+				$recorded[] = array( $change, $channel );
+			}
+		);
+
+		$this->sut->test_mode_exemption_set( array( 'enabled' ) );
+		$this->assertSame( SettingStatus::Enabled, $this->test_mode_exemption->get_status() );
+
+		$this->sut->test_mode_exemption_set( array( 'disabled' ) );
+		$this->assertSame( SettingStatus::Disabled, $this->test_mode_exemption->get_status() );
+
+		$this->sut->test_mode_exemption_set( array( 'default' ) );
+		$this->assertSame( SettingStatus::DefaultDisabled, $this->test_mode_exemption->get_status() );
+
+		$this->assertSame( array_fill( 0, 3, 'The test mode setting was updated.' ), $this->wp_cli_successes );
+		$this->assertSame(
+			array(
+				array( TestModeExemptionChange::Enabled, SettingsChangeChannel::Cli ),
+				array( TestModeExemptionChange::Disabled, SettingsChangeChannel::Cli ),
+				array( TestModeExemptionChange::Reset, SettingsChangeChannel::Cli ),
+			),
+			$recorded
+		);
+	}
+
+	/**
+	 * @testdox Invalid test mode exemption values do not change stored state.
+	 */
+	public function test_test_mode_exemption_set_rejects_invalid_values(): void {
+		$this->test_mode_exemption->set_enabled( true );
+
+		try {
+			$this->sut->test_mode_exemption_set( array( 'yes' ) );
+			$this->fail( 'An invalid value must be reported as a CLI error' );
+		} catch ( WPCLIErrorException $e ) {
+			$this->assertStringContainsString( 'enabled, disabled, or default', $e->getMessage() );
+		}
+
+		$this->assertSame( SettingStatus::Enabled, $this->test_mode_exemption->get_status() );
+	}
+
+	/**
+	 * @testdox A failed test mode exemption write is reported as a CLI error.
+	 */
+	public function test_test_mode_exemption_set_reports_failed_write(): void {
+		$test_mode_exemption_updater = $this->createMock( TestModeExemptionSettingUpdater::class );
+		$test_mode_exemption_updater->method( 'set_enabled' )->willReturn( false );
+		$this->sut->init( $this->schema_manager, $this->session_event_pruner, wc_get_container()->get( LegacyProxy::class ), $this->merchant_facing_features_gate, $this->automatic_protection, $this->automatic_protection_updater, $this->custom_rules_commands, $this->payment_attempts_commands, $this->native_support, new ExtensionNativeSupport(), $this->test_mode_exemption, $test_mode_exemption_updater );
+
+		$this->expectException( WPCLIErrorException::class );
+		$this->expectExceptionMessage( 'The test mode setting could not be saved.' );
+		$this->sut->test_mode_exemption_set( array( 'enabled' ) );
+	}
+
+	/**
 	 * Provide explicit automatic-protection values.
 	 *
 	 * @return array<string, array{string, bool}>
@@ -363,6 +444,7 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 		$this->assertStringContainsString( 'Automatic blocking status: default_disabled', $output );
 		$this->assertStringContainsString( 'Automatic blocking source: none', $output );
 		$this->assertStringContainsString( 'Automatic blocking opted out at: Not opted out', $output );
+		$this->assertStringContainsString( 'Test mode exemption status: default_disabled', $output );
 		$this->assertStringNotContainsString( 'code default', $output );
 		$this->assertStringNotContainsString( 'stored state', $output );
 		$this->assertMatchesRegularExpression( '/Jetpack blog ID: (?:[1-9][0-9]*|Unavailable)/', $output );
@@ -413,7 +495,7 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 		);
 		$extension_native_support = $this->createMock( ExtensionNativeSupport::class );
 		$extension_native_support->method( 'get_declarations' )->willReturn( array( 'my-extension' => array( 'change_payment_method' ) ) );
-		$this->sut->init( $this->schema_manager, $this->session_event_pruner, wc_get_container()->get( LegacyProxy::class ), $this->merchant_facing_features_gate, $this->automatic_protection, $this->automatic_protection_updater, $this->custom_rules_commands, $this->payment_attempts_commands, $native_support, $extension_native_support );
+		$this->sut->init( $this->schema_manager, $this->session_event_pruner, wc_get_container()->get( LegacyProxy::class ), $this->merchant_facing_features_gate, $this->automatic_protection, $this->automatic_protection_updater, $this->custom_rules_commands, $this->payment_attempts_commands, $native_support, $extension_native_support, $this->test_mode_exemption, $this->test_mode_exemption_updater );
 
 		$this->sut->native_integrations_list( array(), array( 'format' => 'table' ) );
 
@@ -509,7 +591,7 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 				'shared'       => array( 'fraud_protection_checkout', 'change_payment_method' ),
 			)
 		);
-		$this->sut->init( $this->schema_manager, $this->session_event_pruner, wc_get_container()->get( LegacyProxy::class ), $this->merchant_facing_features_gate, $this->automatic_protection, $this->automatic_protection_updater, $this->custom_rules_commands, $this->payment_attempts_commands, $native_support, $extension_native_support );
+		$this->sut->init( $this->schema_manager, $this->session_event_pruner, wc_get_container()->get( LegacyProxy::class ), $this->merchant_facing_features_gate, $this->automatic_protection, $this->automatic_protection_updater, $this->custom_rules_commands, $this->payment_attempts_commands, $native_support, $extension_native_support, $this->test_mode_exemption, $this->test_mode_exemption_updater );
 
 		$this->sut->native_integrations_list(
 			array(),

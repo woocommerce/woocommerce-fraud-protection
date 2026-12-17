@@ -629,6 +629,10 @@ class SessionEventStoreTest extends FraudProtectionUnitTestCase {
 				'session_id'   => 'unmatched-status',
 				'final_status' => 'challenge',
 			),
+			array(
+				'session_id'   => 'allowed-in-test-mode',
+				'trigger_type' => 'test_mode',
+			),
 			array( 'session_id' => 'too-old' ),
 		);
 
@@ -772,6 +776,11 @@ class SessionEventStoreTest extends FraudProtectionUnitTestCase {
 				'final_status' => 'blocked',
 			),
 			array(
+				'session_id'   => 'test-mode-allow',
+				'final_status' => 'allowed',
+				'trigger_type' => 'test_mode',
+			),
+			array(
 				'session_id'   => 'too-old',
 				'decision'     => 'allow',
 				'final_status' => 'allowed',
@@ -784,10 +793,11 @@ class SessionEventStoreTest extends FraudProtectionUnitTestCase {
 		$this->set_recorded_at( 'too-old', gmdate( 'Y-m-d H:i:s', time() - ( 31 * DAY_IN_SECONDS ) ) );
 
 		$expected = array(
-			'sessions_total_30d'           => 6,
+			'sessions_total_30d'           => 7,
 			'automatic_allows_applied_30d' => 1,
 			'verify_errors_30d'            => 1,
 			'requests_rejected_30d'        => 1,
+			'test_mode_allows_30d'         => 1,
 		);
 
 		$this->assertSame( $expected, $this->sut->get_tracker_counts() );
@@ -805,6 +815,7 @@ class SessionEventStoreTest extends FraudProtectionUnitTestCase {
 			'automatic_allows_applied_30d' => 32,
 			'verify_errors_30d'            => 33,
 			'requests_rejected_30d'        => 34,
+			'test_mode_allows_30d'         => 36,
 			'unapproved_value'             => 35,
 		);
 		$expected      = array_diff_key( $cached_counts, array( 'unapproved_value' => true ) );
@@ -833,6 +844,7 @@ class SessionEventStoreTest extends FraudProtectionUnitTestCase {
 				'automatic_allows_applied_30d' => 2,
 				'verify_errors_30d'            => 3,
 				'requests_rejected_30d'        => 4,
+				'test_mode_allows_30d'         => 5,
 				'unapproved_value'             => 'remove-me',
 			),
 			5 * MINUTE_IN_SECONDS
@@ -843,6 +855,7 @@ class SessionEventStoreTest extends FraudProtectionUnitTestCase {
 			'automatic_allows_applied_30d' => 0,
 			'verify_errors_30d'            => 0,
 			'requests_rejected_30d'        => 0,
+			'test_mode_allows_30d'         => 0,
 		);
 
 		$this->assertSame( $expected, $this->sut->get_tracker_counts() );
@@ -1022,6 +1035,20 @@ class SessionEventStoreTest extends FraudProtectionUnitTestCase {
 			array( 'auto-blocked', 'recommended' ),
 			array_column( $result['items'], 'session_id' )
 		);
+	}
+
+	/**
+	 * @testdox Should keep blocks not enforced in test mode apart from other flagged attempts.
+	 */
+	public function test_query_events_separates_test_mode_allows_from_flagged_attempts(): void {
+		$this->record_outcome( 'flagged', 'blackbox', 'allowed', 'block' );
+		$this->record_outcome( 'test-mode', 'test_mode', 'allowed', 'block' );
+
+		$test_mode = $this->sut->query_events( array( 'outcomes' => array( SessionOutcome::AllowedInTestMode ) ) );
+		$flagged   = $this->sut->query_events( array( 'outcomes' => array( SessionOutcome::FlaggedByFraudPrevention ) ) );
+
+		$this->assertSame( array( 'test-mode' ), array_column( $test_mode['items'], 'session_id' ) );
+		$this->assertSame( array( 'flagged' ), array_column( $flagged['items'], 'session_id' ) );
 	}
 
 	/**

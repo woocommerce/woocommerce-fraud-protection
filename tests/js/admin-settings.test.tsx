@@ -72,15 +72,21 @@ const zeroPerformance: Performance = {
 const settingsResponse = (
 	automaticProtection: boolean,
 	performance: Performance = zeroPerformance,
-	optedOut = false
+	optedOut = false,
+	testModeExemption = false
 ) => ( {
 	automatic_protection: automaticProtection,
 	automatic_protection_opted_out: optedOut,
 	automatic_protection_enabled_at: automaticProtection
 		? '2026-04-20T00:00:00'
 		: null,
+	test_mode_exemption: testModeExemption,
 	performance,
 } );
+
+const AUTOMATIC_BLOCKING_LABEL = 'Block flagged payment attempts automatically';
+const TEST_MODE_EXEMPTION_LABEL =
+	"Don't block payments automatically in test mode";
 
 const performanceWithFlagged = ( flaggedByFraudPrevention: number ) => ( {
 	...zeroPerformance,
@@ -399,7 +405,9 @@ describe( 'FraudProtectionSettingsPage', () => {
 		await act( async () => {
 			resolveLoad( settingsResponse( false ) );
 		} );
-		const checkbox = await screen.findByRole( 'checkbox' );
+		const checkbox = await screen.findByRole( 'checkbox', {
+			name: AUTOMATIC_BLOCKING_LABEL,
+		} );
 		expect( checkbox ).not.toBeChecked();
 		expect( checkbox ).toBeEnabled();
 		expect( screen.queryByRole( 'presentation' ) ).not.toBeInTheDocument();
@@ -427,6 +435,151 @@ describe( 'FraudProtectionSettingsPage', () => {
 			screen.getByRole( 'button', { name: 'Save' } )
 		).toHaveAttribute( 'aria-disabled', 'true' );
 		expect( settingsFetchCount() ).toBe( 1 );
+	} );
+
+	it( 'loads the test mode exemption', async () => {
+		mockedApiFetch.mockResolvedValueOnce(
+			settingsResponse( true, zeroPerformance, false, true )
+		);
+		renderSettings();
+
+		const testMode = await screen.findByRole( 'checkbox', {
+			name: TEST_MODE_EXEMPTION_LABEL,
+		} );
+		expect( testMode ).toBeChecked();
+		expect( testMode ).toBeEnabled();
+	} );
+
+	it( 'disables the test mode exemption while automatic blocking is off', async () => {
+		mockedApiFetch.mockResolvedValueOnce( settingsResponse( false ) );
+		renderSettings();
+
+		const automaticBlocking = await screen.findByRole( 'checkbox', {
+			name: AUTOMATIC_BLOCKING_LABEL,
+		} );
+		const testMode = screen.getByRole( 'checkbox', {
+			name: TEST_MODE_EXEMPTION_LABEL,
+		} );
+		await waitFor( () => expect( automaticBlocking ).toBeEnabled() );
+		expect( testMode ).toBeDisabled();
+
+		await userEvent.click( automaticBlocking );
+
+		expect( testMode ).toBeEnabled();
+	} );
+
+	it( 'shows a stored test mode exemption unchecked while automatic blocking is off, without changing it', async () => {
+		mockedApiFetch
+			.mockResolvedValueOnce(
+				settingsResponse( true, zeroPerformance, false, true )
+			)
+			.mockResolvedValueOnce( {
+				automatic_protection: false,
+				automatic_protection_opted_out: false,
+				automatic_protection_enabled_at: null,
+				test_mode_exemption: true,
+			} );
+		renderSettings();
+
+		const automaticBlocking = await screen.findByRole( 'checkbox', {
+			name: AUTOMATIC_BLOCKING_LABEL,
+		} );
+		const testMode = screen.getByRole( 'checkbox', {
+			name: TEST_MODE_EXEMPTION_LABEL,
+		} );
+		expect( testMode ).toBeChecked();
+
+		await userEvent.click( automaticBlocking );
+		expect( testMode ).not.toBeChecked();
+		expect( testMode ).toBeDisabled();
+
+		await userEvent.click( automaticBlocking );
+		expect( testMode ).toBeChecked();
+
+		await userEvent.click( automaticBlocking );
+		await userEvent.click( screen.getByRole( 'button', { name: 'Save' } ) );
+
+		await waitFor( () => {
+			expect( mockedApiFetch ).toHaveBeenLastCalledWith( {
+				path: '/wc-admin/fraud-protection/settings',
+				method: 'POST',
+				data: { automatic_protection: false },
+			} );
+		} );
+		await waitFor( () => expect( testMode ).not.toBeChecked() );
+		await userEvent.click( automaticBlocking );
+		expect( testMode ).toBeChecked();
+	} );
+
+	it( 'explains the test mode exemption in a help popover instead of on the page', async () => {
+		mockedApiFetch.mockResolvedValueOnce( settingsResponse( false ) );
+		renderSettings();
+
+		await screen.findByRole( 'checkbox', {
+			name: TEST_MODE_EXEMPTION_LABEL,
+		} );
+		const helpText = /so you can run automated checkout tests/;
+		const disabledHint =
+			'Turn on automatic blocking to change this setting.';
+		expect( screen.queryByText( helpText ) ).not.toBeInTheDocument();
+
+		const helpTip = screen.getByRole( 'button', {
+			name: 'Help for not blocking payments in test mode',
+		} );
+		expect( helpTip ).toBeEnabled();
+		helpTip.focus();
+		await userEvent.keyboard( '{Enter}' );
+
+		expect( await screen.findByText( helpText ) ).toBeInTheDocument();
+		expect( screen.getByText( disabledHint ) ).toBeInTheDocument();
+
+		await userEvent.keyboard( '{Escape}' );
+		await userEvent.click(
+			screen.getByRole( 'checkbox', { name: AUTOMATIC_BLOCKING_LABEL } )
+		);
+		helpTip.focus();
+		await userEvent.keyboard( '{Enter}' );
+
+		expect( await screen.findByText( helpText ) ).toBeInTheDocument();
+		expect( screen.queryByText( disabledHint ) ).not.toBeInTheDocument();
+	} );
+
+	it( 'saves only a changed test mode exemption', async () => {
+		mockedApiFetch
+			.mockResolvedValueOnce( settingsResponse( true ) )
+			.mockResolvedValueOnce( {
+				automatic_protection: true,
+				automatic_protection_opted_out: false,
+				automatic_protection_enabled_at: '2026-04-20T00:00:00',
+				test_mode_exemption: true,
+			} );
+		renderSettings();
+
+		const testMode = await screen.findByRole( 'checkbox', {
+			name: TEST_MODE_EXEMPTION_LABEL,
+		} );
+		const save = screen.getByRole( 'button', { name: 'Save' } );
+		expect( save ).toHaveAttribute( 'aria-disabled', 'true' );
+
+		await userEvent.click( testMode );
+		expect( save ).not.toHaveAttribute( 'aria-disabled', 'true' );
+		await userEvent.click( save );
+
+		await waitFor( () => {
+			expect( mockedApiFetch ).toHaveBeenLastCalledWith( {
+				path: '/wc-admin/fraud-protection/settings',
+				method: 'POST',
+				data: { test_mode_exemption: true },
+			} );
+		} );
+		await waitFor( () => {
+			expect( mockCreateSuccessNotice ).toHaveBeenCalledWith(
+				'Settings saved.',
+				{ type: 'snackbar' }
+			);
+		} );
+		expect( testMode ).toBeChecked();
+		expect( save ).toHaveAttribute( 'aria-disabled', 'true' );
 	} );
 
 	it( 'shows all four performance outcomes when automatic fraud prevention is disabled', async () => {
@@ -531,7 +684,12 @@ describe( 'FraudProtectionSettingsPage', () => {
 				'The fraud prevention settings could not be loaded. Check your connection and try again.'
 			)
 		).toBeVisible();
-		expect( screen.getByRole( 'checkbox' ) ).toBeDisabled();
+		expect(
+			screen.getByRole( 'checkbox', { name: AUTOMATIC_BLOCKING_LABEL } )
+		).toBeDisabled();
+		expect(
+			screen.getByRole( 'checkbox', { name: TEST_MODE_EXEMPTION_LABEL } )
+		).toBeDisabled();
 		const save = screen.getByRole( 'button', { name: 'Save' } );
 		expect( save ).toHaveAttribute( 'aria-disabled', 'true' );
 		const performanceCard = screen
@@ -570,7 +728,9 @@ describe( 'FraudProtectionSettingsPage', () => {
 			} );
 		renderSettings();
 
-		const checkbox = await screen.findByRole( 'checkbox' );
+		const checkbox = await screen.findByRole( 'checkbox', {
+			name: AUTOMATIC_BLOCKING_LABEL,
+		} );
 		await waitFor( () => expect( checkbox ).toBeEnabled() );
 		await userEvent.click( checkbox );
 		const performanceCard = screen
@@ -624,7 +784,9 @@ describe( 'FraudProtectionSettingsPage', () => {
 			.mockReturnValueOnce( pendingSave );
 		renderSettings();
 
-		const checkbox = await screen.findByRole( 'checkbox' );
+		const checkbox = await screen.findByRole( 'checkbox', {
+			name: AUTOMATIC_BLOCKING_LABEL,
+		} );
 		await waitFor( () => expect( checkbox ).toBeEnabled() );
 		await userEvent.click( checkbox );
 		const save = screen.getByRole( 'button', { name: 'Save' } );
@@ -656,7 +818,9 @@ describe( 'FraudProtectionSettingsPage', () => {
 			} );
 		renderSettings();
 
-		const checkbox = await screen.findByRole( 'checkbox' );
+		const checkbox = await screen.findByRole( 'checkbox', {
+			name: AUTOMATIC_BLOCKING_LABEL,
+		} );
 		await waitFor( () => expect( checkbox ).toBeEnabled() );
 		await userEvent.click( checkbox );
 		const performanceCard = screen

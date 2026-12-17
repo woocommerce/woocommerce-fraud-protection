@@ -268,7 +268,11 @@ describe( 'FraudProtectionAdminApp navigation', () => {
 			screen.getByRole( 'link', { name: 'Fraud prevention' } )
 		);
 
-		expect( await screen.findByRole( 'checkbox' ) ).not.toBeChecked();
+		expect(
+			await screen.findByRole( 'checkbox', {
+				name: 'Block flagged payment attempts automatically',
+			} )
+		).not.toBeChecked();
 		expect( settingsFetchCount() ).toBe( 1 );
 		expect( mockedApiFetch ).toHaveBeenCalledWith( {
 			path: '/wc-admin/fraud-protection/settings',
@@ -374,7 +378,9 @@ describe( 'FraudProtectionAdminApp navigation', () => {
 			.spyOn( window, 'confirm' )
 			.mockReturnValue( false );
 		renderApp();
-		const checkbox = await screen.findByRole( 'checkbox' );
+		const checkbox = await screen.findByRole( 'checkbox', {
+			name: 'Block flagged payment attempts automatically',
+		} );
 		await userEvent.click( checkbox );
 
 		await userEvent.click(
@@ -398,7 +404,11 @@ describe( 'FraudProtectionAdminApp navigation', () => {
 	it( 'retries checkout-attempt navigation once when confirmed', async () => {
 		jest.spyOn( window, 'confirm' ).mockReturnValueOnce( true );
 		renderApp();
-		await userEvent.click( await screen.findByRole( 'checkbox' ) );
+		await userEvent.click(
+			await screen.findByRole( 'checkbox', {
+				name: 'Block flagged payment attempts automatically',
+			} )
+		);
 
 		await userEvent.click(
 			screen.getByRole( 'link', { name: 'View all payment activity' } )
@@ -413,7 +423,9 @@ describe( 'FraudProtectionAdminApp navigation', () => {
 		await userEvent.click(
 			screen.getByRole( 'link', { name: 'Fraud prevention' } )
 		);
-		const checkbox = await screen.findByRole( 'checkbox' );
+		const checkbox = await screen.findByRole( 'checkbox', {
+			name: 'Block flagged payment attempts automatically',
+		} );
 		expect( checkbox ).not.toBeChecked();
 		expect(
 			screen.getByRole( 'button', { name: 'Save' } )
@@ -435,7 +447,11 @@ describe( 'FraudProtectionAdminApp navigation', () => {
 		await userEvent.click(
 			screen.getByRole( 'link', { name: 'Fraud prevention' } )
 		);
-		await userEvent.click( await screen.findByRole( 'checkbox' ) );
+		await userEvent.click(
+			await screen.findByRole( 'checkbox', {
+				name: 'Block flagged payment attempts automatically',
+			} )
+		);
 
 		act( () => mockHistory.back() );
 		expect( mockHistory.location.pathname ).toBe( '/' );
@@ -448,7 +464,11 @@ describe( 'FraudProtectionAdminApp navigation', () => {
 		await userEvent.click(
 			screen.getByRole( 'link', { name: 'Fraud prevention' } )
 		);
-		expect( await screen.findByRole( 'checkbox' ) ).not.toBeChecked();
+		expect(
+			await screen.findByRole( 'checkbox', {
+				name: 'Block flagged payment attempts automatically',
+			} )
+		).not.toBeChecked();
 	} );
 
 	it( 'redirects unknown routes to settings', async () => {

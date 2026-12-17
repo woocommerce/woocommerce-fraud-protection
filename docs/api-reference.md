@@ -413,7 +413,7 @@ new PaymentMethodData(
 | `$payment_type` | The payment method type at the provider, such as `card`, `sepa_debit`, `ideal` or `link`. |
 | `$is_saved_payment_method` | Whether the shopper pays with a saved payment method. |
 | `$instrument` | The instrument details; an empty instrument when `null`. |
-| `$transaction_mode` | Whether the gateway runs in test or live mode. |
+| `$transaction_mode` | Whether the gateway runs in test or live mode. Set it from the gateway's own configuration, never from request data. When the merchant exempts test mode payments from automatic blocking, a flagged attempt with `PaymentMode::Test` is allowed; leave `PaymentMode::Unknown` when the mode can't be determined, which keeps the attempt protected. |
 | `$merchant_identifier`, `$merchant_identifier_type` | The merchant's account or location at the provider, and its type. PayPal, Stripe and WooPayments use `account`, and Square uses `location`; other gateways can use other strings. When only the type is known, pass `null` as the identifier: the type is still sent. |
 
 | Method | Description |

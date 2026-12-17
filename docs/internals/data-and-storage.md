@@ -39,7 +39,7 @@ One row per recorded verification (the attempts log). Written by `SessionEventRe
 | `source` | Verification source, such as `blocks_checkout` |
 | `decision` | The decision the service returned, or the supplied decision that a rule replaced |
 | `final_status` | `allowed` or `blocked`: what the plugin enforced |
-| `trigger_type` | What decided: `blackbox`, `verify_error`, `request_rejected`, `allow_rule`, `block_rule` |
+| `trigger_type` | What decided: `blackbox`, `verify_error`, `request_rejected`, `allow_rule`, `block_rule`, `test_mode` |
 | `risk_score` | Informational score from the response, when present |
 | `email`, `ip`, `ip_country` | Shopper email, IP address and its country |
 | `billing_country`, `billing_state`, `billing_city`, `billing_postcode`, `billing_name` | Billing details shown in the list |
@@ -48,7 +48,7 @@ One row per recorded verification (the attempts log). Written by `SessionEventRe
 | `matched_rule_id` | Merchant rule that decided, if any |
 | `metadata`, `reported_at` | Reserved: nothing writes them yet |
 
-`decision` and `final_status` differ when a rule, the decision filter, or the automatic-protection setting changed the outcome. A supplied decision (from the skip filter) makes no service call and records no row, unless a merchant rule matches the request and replaces it, which it does unless the `SuppliedDecision` was created with `$apply_merchant_rules` set to `false`. That row has the supplied decision in `decision`, `allow_rule` or `block_rule` in `trigger_type`, and the rule in `matched_rule_id`. Its `session_id` is the one that the supplier took from the earlier verification's response (`session_id_for_order`), or `NULL`; never the ID the browser submitted.
+`decision` and `final_status` differ when a rule, the decision filter, the automatic-protection setting, or its test mode exemption changed the outcome. A block that the test mode exemption didn't enforce has `test_mode` in `trigger_type`; the Payment activity list shows it as **Allowed, test mode** rather than as a flagged attempt. A supplied decision (from the skip filter) makes no service call and records no row, unless a merchant rule matches the request and replaces it, which it does unless the `SuppliedDecision` was created with `$apply_merchant_rules` set to `false`. That row has the supplied decision in `decision`, `allow_rule` or `block_rule` in `trigger_type`, and the rule in `matched_rule_id`. Its `session_id` is the one that the supplier took from the earlier verification's response (`session_id_for_order`), or `NULL`; never the ID the browser submitted.
 
 ### `{prefix}wc_fraud_protection_rules`
 
@@ -76,6 +76,7 @@ The active ruleset is cached in the object cache (group `wc_fraud_protection`, k
 | `woocommerce_fraud_protection_automatic_protection` | `yes` or `no`. Missing means the code default, which is enabled. |
 | `woocommerce_fraud_protection_automatic_protection_enabled_at` | When automatic protection was last turned on explicitly. Deleted when it's turned off. |
 | `woocommerce_fraud_protection_automatic_protection_opted_out_at` | Legacy: read (status, telemetry) and cleared on reset, but no longer written |
+| `woocommerce_fraud_protection_test_mode_exemption` | `yes` or `no`: whether automatic blocking skips payments made in test mode. Missing means the code default, which is disabled. |
 | `woocommerce_fraud_protection_merchant_facing_features` | `yes` or `no` override for the settings tab, its REST routes and the `payment-attempts` and `custom-rules` data commands. Missing means enabled. Recording and rules don't depend on it. |
 | `woocommerce_fraud_protection_db_version` | Installed schema version |
 | `woocommerce_fraud_protection_db_install_state` | Install attempts, last attempt time, last error, while an install is pending or failing |

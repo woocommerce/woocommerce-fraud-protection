@@ -5,12 +5,15 @@ import { Link } from 'react-router-dom';
 
 import { getFraudProtectionRoute } from '../navigation';
 import { AutomaticProtectionControl } from './automatic-protection-control';
+import { TestModeExemptionControl } from './test-mode-exemption-control';
 
 type AutomaticProtectionCardProps = {
 	checked: boolean;
 	controlsDisabled: boolean;
 	isLoading: boolean;
 	onChange: ( value: boolean ) => void;
+	testModeExemption: boolean;
+	onTestModeExemptionChange: ( value: boolean ) => void;
 	flaggedByFraudPreventionCount: number;
 	savedAutomaticProtection: boolean | null;
 };
@@ -22,6 +25,8 @@ export function AutomaticProtectionCard( {
 	controlsDisabled,
 	isLoading,
 	onChange,
+	testModeExemption,
+	onTestModeExemptionChange,
 	flaggedByFraudPreventionCount,
 	savedAutomaticProtection,
 }: AutomaticProtectionCardProps ) {
@@ -79,6 +84,14 @@ export function AutomaticProtectionCard( {
 						isLoading={ isLoading }
 						onChange={ onChange }
 					/>
+					{ ! isLoading && (
+						<TestModeExemptionControl
+							checked={ testModeExemption }
+							automaticProtection={ checked }
+							disabled={ controlsDisabled }
+							onChange={ onTestModeExemptionChange }
+						/>
+					) }
 					{ showNotice && (
 						<Notice.Root intent="warning">
 							<Notice.Description>

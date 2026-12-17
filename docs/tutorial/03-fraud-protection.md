@@ -265,8 +265,11 @@ flowchart TD
     H --> J{"Block and automatic<br/>protection disabled?"}
     I --> J
     J -- yes --> K["Use Allow"]
-    J -- no --> Z["Record and return"]
+    J -- no --> L{"Block, test mode payment<br/>and test mode exempt?"}
+    L -- yes --> M["Use Allow<br/>(test_mode trigger)"]
+    L -- no --> Z["Record and return"]
     K --> Z
+    M --> Z
 ```
 
 The order matters:
@@ -274,11 +277,12 @@ The order matters:
 - **Merchant rules win.** A rule is the merchant's explicit choice, so it overrides the service, the `automated_decision` filter and the automatic-protection setting. Since 0.4.0, it also overrides a decision supplied through the skip filter, unless the supplier turned that off. A block rule blocks even when automatic protection is off.
 - **The filter can override automated decisions only.** Extensions use `woocommerce_fraud_protection_automated_decision` to allowlist trusted customers, for example. If a callback throws or returns garbage, the decision that entered the filter stands. An error must not turn a block into an allow, nor create a new block.
 - **Automatic protection is the last switch.** When a merchant turns automatic blocking off, automated blocks become allows, but they're still recorded as blocks, so the merchant can see what would have happened.
+- **Test mode payments can be exempted.** With automatic blocking on, the merchant can also choose not to block payments made in test mode, so automated tests of the checkout keep working. An attempt counts as a test mode payment only when its resolved payment data has `transaction_mode` `test`, which the gateway's compatibility layer or its own payment data resolver reads from the gateway's configuration on the server. An `unknown` mode keeps the attempt protected. The exempted block is recorded with the `test_mode` trigger, and block rules still apply.
 
 ## What happens after the decision
 
 - **The protector enforces it.** A `Block` stops the request; an `Allow` lets WooCommerce continue to the gateway.
-- **The attempt is recorded.** `SessionEventRecorder` writes a row to the `wc_fraud_protection_sessions` table: the decision received, the final status, the trigger (`blackbox`, `verify_error`, `request_rejected`, `allow_rule` or `block_rule`), and a few customer fields for the merchant's Payment activity list. A supplied decision skips the call and records nothing, unless a merchant rule replaced it (which can't happen when the decision was created with `$apply_merchant_rules` set to `false`), and nothing is recorded while the database schema isn't installed.
+- **The attempt is recorded.** `SessionEventRecorder` writes a row to the `wc_fraud_protection_sessions` table: the decision received, the final status, the trigger (`blackbox`, `verify_error`, `request_rejected`, `allow_rule`, `block_rule` or `test_mode`), and a few customer fields for the merchant's Payment activity list. A supplied decision skips the call and records nothing, unless a merchant rule replaced it (which can't happen when the decision was created with `$apply_merchant_rules` set to `false`), and nothing is recorded while the database schema isn't installed.
 - **The session ID follows the order.** For the classic checkout, the order doesn't exist yet at verification time, so the session ID waits in the WooCommerce session and `SessionVerifier::persist_session_id_to_order()` copies it to the order on `woocommerce_checkout_order_created`. A reused decision brings the session ID of the earlier verification to the order. A checkout that needs no payment doesn't take the session ID of an earlier attempt: the classic protector clears the ID stored in the WooCommerce session, and the block checkout protector removes it from the order, which can be the reused draft of an earlier attempt. For an order that a gateway creates from the cart and pays itself, without a WooCommerce submission, the gateway links it with `GatewayRequestVerifier::store_session_id_on_order()`; the PayPal Payments compatibility layer does this for the orders that PayPal Payments places straight from its buttons.
 - **Nothing else persists.** A block doesn't follow the shopper. The next attempt is verified from scratch. The plugin doesn't empty the cart, hold the order, or keep a list of blocked shoppers.
 

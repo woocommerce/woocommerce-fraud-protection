@@ -19,6 +19,7 @@ export function FraudProtectionSettingsPage() {
 		savedSettings,
 		settings,
 		setAutomaticProtection,
+		setTestModeExemption,
 	} = useFraudProtectionSettings();
 
 	useUnsavedChangesGuard( isDirty, discardChanges );
@@ -59,6 +60,8 @@ export function FraudProtectionSettingsPage() {
 				controlsDisabled={ controlsDisabled }
 				isLoading={ isLoading }
 				onChange={ setAutomaticProtection }
+				testModeExemption={ settings?.test_mode_exemption ?? false }
+				onTestModeExemptionChange={ setTestModeExemption }
 				flaggedByFraudPreventionCount={
 					performance?.flagged_by_fraud_prevention ?? 0
 				}

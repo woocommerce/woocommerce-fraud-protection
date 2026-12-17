@@ -110,5 +110,5 @@ Terms used across the documentation, grouped by area. Each entry links to where 
 | **Automatic blocking (automatic protection)** | The merchant setting that enforces the service's block decisions. It's on by default. The admin calls it *Automatic blocking*; the code, its option and its WP-CLI command call it automatic protection. |
 | **Merchant rule** | A merchant's allow or block rule for an email or IP address. Takes priority over the service's decision and over supplied decisions, except a supplied decision created with `$apply_merchant_rules` set to `false`. The admin and WP-CLI call them *custom rules*. |
 | **Attempts log** | The sessions table and the list built from it, which the admin calls *Payment activity* and the `wp wc fraud-protection payment-attempts` commands read. |
-| **Trigger** | What decided a recorded attempt: `blackbox`, `verify_error`, `request_rejected`, `allow_rule` or `block_rule`. |
+| **Trigger** | What decided a recorded attempt: `blackbox`, `verify_error`, `request_rejected`, `allow_rule`, `block_rule` or `test_mode`. |
 | **Platform log forwarding** | Sending a sanitized copy of a log entry to the PHP error log for central monitoring. See [Admin and operations](../internals/admin-and-operations.md#forwarding-to-the-platform-log). |
