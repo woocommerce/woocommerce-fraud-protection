@@ -19,12 +19,12 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Gives a checkout submission that arrives twice the decision of its first verification.
  *
- * The checkout scripts start a new session after each checkout request, so the next attempt
- * always sends a new session ID. A checkout submission that sends an ID already verified is
- * the same attempt reaching the server again, such as a gateway's script that posts the
- * checkout twice or a double click that gets past the form. The service rejects a session ID
- * that was already verified, so without this the second request would be blocked while the
- * first one goes on to pay.
+ * The plugin's checkout scripts start a new session after each checkout request, so they send
+ * a new session ID with the next attempt. A checkout submission that sends an ID already
+ * verified is treated as the same attempt reaching the server again, such as a gateway's script
+ * that posts the checkout twice or a double click that gets past the form. The service rejects
+ * a session ID that was already verified, so without this the second request would be blocked
+ * while the first one goes on to pay.
  *
  * After the block or classic checkout verifies a submission, the decision is kept for the
  * session ID that the browser sent. The next submission of the same checkout that sends that
