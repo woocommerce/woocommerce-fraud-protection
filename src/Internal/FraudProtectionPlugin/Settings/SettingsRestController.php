@@ -58,20 +58,6 @@ class SettingsRestController extends RestApiControllerBase {
 	private SessionEventStore $event_store;
 
 	/**
-	 * Test mode exemption setting.
-	 *
-	 * @var TestModeExemptionSetting
-	 */
-	private TestModeExemptionSetting $test_mode_exemption;
-
-	/**
-	 * Test mode exemption setting updater.
-	 *
-	 * @var TestModeExemptionSettingUpdater
-	 */
-	private TestModeExemptionSettingUpdater $test_mode_exemption_updater;
-
-	/**
 	 * Initialize with dependencies.
 	 *
 	 * @internal
@@ -79,15 +65,11 @@ class SettingsRestController extends RestApiControllerBase {
 	 * @param AutomaticProtectionSetting        $automatic_protection Automatic-protection setting.
 	 * @param AutomaticProtectionSettingUpdater $updater              Automatic-protection setting updater.
 	 * @param SessionEventStore                 $event_store          Session event store.
-	 * @param TestModeExemptionSetting          $test_mode_exemption  Test mode exemption setting.
-	 * @param TestModeExemptionSettingUpdater   $test_mode_exemption_updater Test mode exemption setting updater.
 	 */
-	final public function init( AutomaticProtectionSetting $automatic_protection, AutomaticProtectionSettingUpdater $updater, SessionEventStore $event_store, TestModeExemptionSetting $test_mode_exemption, TestModeExemptionSettingUpdater $test_mode_exemption_updater ): void {
-		$this->automatic_protection        = $automatic_protection;
-		$this->updater                     = $updater;
-		$this->event_store                 = $event_store;
-		$this->test_mode_exemption         = $test_mode_exemption;
-		$this->test_mode_exemption_updater = $test_mode_exemption_updater;
+	final public function init( AutomaticProtectionSetting $automatic_protection, AutomaticProtectionSettingUpdater $updater, SessionEventStore $event_store ): void {
+		$this->automatic_protection = $automatic_protection;
+		$this->updater              = $updater;
+		$this->event_store          = $event_store;
 	}
 
 	/**
@@ -121,13 +103,7 @@ class SettingsRestController extends RestApiControllerBase {
 					'args'                => array(
 						'automatic_protection' => array(
 							'type'              => 'boolean',
-							'required'          => false,
-							'validate_callback' => 'rest_validate_request_arg',
-							'sanitize_callback' => 'rest_sanitize_boolean',
-						),
-						'test_mode_exemption'  => array(
-							'type'              => 'boolean',
-							'required'          => false,
+							'required'          => true,
 							'validate_callback' => 'rest_validate_request_arg',
 							'sanitize_callback' => 'rest_sanitize_boolean',
 						),
@@ -155,7 +131,6 @@ class SettingsRestController extends RestApiControllerBase {
 				'automatic_protection'            => $this->automatic_protection->is_enabled(),
 				'automatic_protection_opted_out'  => $this->automatic_protection->is_opted_out(),
 				'automatic_protection_enabled_at' => $this->get_enabled_at_rfc3339(),
-				'test_mode_exemption'             => $this->test_mode_exemption->is_enabled(),
 				'performance'                     => $performance,
 			)
 		);
@@ -164,56 +139,17 @@ class SettingsRestController extends RestApiControllerBase {
 	/**
 	 * Update allowlisted settings.
 	 *
-	 * Each setting is optional, but the request must include at least one. A
-	 * setting that the request leaves out keeps its stored value. The settings are
-	 * stored one at a time, so a failure can follow a stored change: the error
-	 * then carries the stored values in its `settings` data, for the client to show.
-	 *
 	 * @param \WP_REST_Request $request REST request.
 	 * @return \WP_REST_Response|\WP_Error
 	 */
 	private function update_settings( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
-		$has_automatic_protection = $request->has_param( 'automatic_protection' );
-		$has_test_mode_exemption  = $request->has_param( 'test_mode_exemption' );
+		$enabled = true === $request->get_param( 'automatic_protection' );
 
-		if ( ! $has_automatic_protection && ! $has_test_mode_exemption ) {
-			return new \WP_Error( 'rest_missing_callback_param', __( 'Include at least one setting to update.', 'woocommerce-fraud-protection' ), array( 'status' => 400 ) );
-		}
-
-		if ( $has_automatic_protection ) {
-			$enabled = true === $request->get_param( 'automatic_protection' );
-
-			if ( ! $this->updater->set_enabled( $enabled, SettingsChangeChannel::Settings ) ) {
-				return $this->setting_not_saved_error( __( 'The automatic blocking setting could not be saved.', 'woocommerce-fraud-protection' ) );
-			}
-		}
-
-		if ( $has_test_mode_exemption ) {
-			$exempt = true === $request->get_param( 'test_mode_exemption' );
-
-			if ( ! $this->test_mode_exemption_updater->set_enabled( $exempt, SettingsChangeChannel::Settings ) ) {
-				return $this->setting_not_saved_error( __( 'The test mode setting could not be saved.', 'woocommerce-fraud-protection' ) );
-			}
+		if ( ! $this->updater->set_enabled( $enabled, SettingsChangeChannel::Settings ) ) {
+			return new \WP_Error( 'woocommerce_fraud_protection_setting_not_saved', __( 'The automatic blocking setting could not be saved.', 'woocommerce-fraud-protection' ), array( 'status' => 500 ) );
 		}
 
 		return rest_ensure_response( $this->get_setting_values() );
-	}
-
-	/**
-	 * Build the error for a setting that could not be stored, with the stored values.
-	 *
-	 * @param string $message The error message.
-	 * @return \WP_Error
-	 */
-	private function setting_not_saved_error( string $message ): \WP_Error {
-		return new \WP_Error(
-			'woocommerce_fraud_protection_setting_not_saved',
-			$message,
-			array(
-				'status'   => 500,
-				'settings' => $this->get_setting_values(),
-			)
-		);
 	}
 
 	/**
@@ -245,11 +181,6 @@ class SettingsRestController extends RestApiControllerBase {
 					'context'     => array( 'view' ),
 					'readonly'    => true,
 				),
-				'test_mode_exemption'             => array(
-					'description' => __( 'Whether automatic blocking skips payments made while the payment method is in test mode.', 'woocommerce-fraud-protection' ),
-					'type'        => 'boolean',
-					'context'     => array( 'view', 'edit' ),
-				),
 				'performance'                     => array(
 					'description' => __( 'Payment activity summary for the previous 30 days.', 'woocommerce-fraud-protection' ),
 					'type'        => 'object',
@@ -269,14 +200,13 @@ class SettingsRestController extends RestApiControllerBase {
 	/**
 	 * Get the stored setting values.
 	 *
-	 * @return array{automatic_protection: bool, automatic_protection_opted_out: bool, automatic_protection_enabled_at: ?string, test_mode_exemption: bool}
+	 * @return array{automatic_protection: bool, automatic_protection_opted_out: bool, automatic_protection_enabled_at: ?string}
 	 */
 	private function get_setting_values(): array {
 		return array(
 			'automatic_protection'            => $this->automatic_protection->is_enabled(),
 			'automatic_protection_opted_out'  => $this->automatic_protection->is_opted_out(),
 			'automatic_protection_enabled_at' => $this->get_enabled_at_rfc3339(),
-			'test_mode_exemption'             => $this->test_mode_exemption->is_enabled(),
 		);
 	}
 

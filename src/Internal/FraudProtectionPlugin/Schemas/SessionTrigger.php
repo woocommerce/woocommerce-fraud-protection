@@ -45,7 +45,7 @@ enum SessionTrigger: string {
 
 	/**
 	 * A block decision was not enforced because the payment was made in the
-	 * gateway's test mode and the merchant turned on the test mode exemption.
+	 * gateway's test mode, which automatic blocking skips.
 	 */
 	case TestMode = 'test_mode';
 }

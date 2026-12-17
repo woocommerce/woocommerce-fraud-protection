@@ -16,8 +16,6 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProt
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSettingUpdater;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\MerchantFacingFeaturesGate;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingsChangeChannel;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSetting;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSettingUpdater;
 use Automattic\WooCommerce\Proxies\LegacyProxy;
 use WP_CLI;
 
@@ -104,20 +102,6 @@ class FraudProtectionCommands {
 	private ExtensionNativeSupport $extension_native_support;
 
 	/**
-	 * Test mode exemption setting.
-	 *
-	 * @var TestModeExemptionSetting
-	 */
-	private TestModeExemptionSetting $test_mode_exemption;
-
-	/**
-	 * Test mode exemption setting updater.
-	 *
-	 * @var TestModeExemptionSettingUpdater
-	 */
-	private TestModeExemptionSettingUpdater $test_mode_exemption_updater;
-
-	/**
 	 * Initialize with dependencies.
 	 *
 	 * @internal
@@ -132,8 +116,6 @@ class FraudProtectionCommands {
 	 * @param PaymentAttemptsCommands           $payment_attempts_commands    Payment attempts commands.
 	 * @param GatewayNativeSupport              $native_support               Native gateway support lookup.
 	 * @param ExtensionNativeSupport            $extension_native_support     Native extension support lookup.
-	 * @param TestModeExemptionSetting          $test_mode_exemption          Test mode exemption setting.
-	 * @param TestModeExemptionSettingUpdater   $test_mode_exemption_updater  Test mode exemption setting updater.
 	 */
 	final public function init(
 		SchemaManager $schema_manager,
@@ -145,9 +127,7 @@ class FraudProtectionCommands {
 		CustomRulesCommands $custom_rules_commands,
 		PaymentAttemptsCommands $payment_attempts_commands,
 		GatewayNativeSupport $native_support,
-		ExtensionNativeSupport $extension_native_support,
-		TestModeExemptionSetting $test_mode_exemption,
-		TestModeExemptionSettingUpdater $test_mode_exemption_updater
+		ExtensionNativeSupport $extension_native_support
 	): void {
 		$this->schema_manager                = $schema_manager;
 		$this->session_event_pruner          = $session_event_pruner;
@@ -159,8 +139,6 @@ class FraudProtectionCommands {
 		$this->payment_attempts_commands     = $payment_attempts_commands;
 		$this->native_support                = $native_support;
 		$this->extension_native_support      = $extension_native_support;
-		$this->test_mode_exemption           = $test_mode_exemption;
-		$this->test_mode_exemption_updater   = $test_mode_exemption_updater;
 	}
 
 	/**
@@ -193,13 +171,6 @@ class FraudProtectionCommands {
 			'wc fraud-protection automatic-protection set',
 			array( $this, 'automatic_protection_set' ),
 			array( 'shortdesc' => __( 'Set automatic blocking for this site.', 'woocommerce-fraud-protection' ) )
-		);
-		$this->legacy_proxy->call_static(
-			WP_CLI::class,
-			'add_command',
-			'wc fraud-protection test-mode-exemption set',
-			array( $this, 'test_mode_exemption_set' ),
-			array( 'shortdesc' => __( 'Set whether automatic blocking skips payments made in test mode for this site.', 'woocommerce-fraud-protection' ) )
 		);
 		$this->legacy_proxy->call_static(
 			WP_CLI::class,
@@ -308,27 +279,6 @@ class FraudProtectionCommands {
 	}
 
 	/**
-	 * Set whether automatic blocking skips payments made in test mode.
-	 *
-	 * @internal
-	 *
-	 * @param string[] $args Positional command arguments.
-	 */
-	public function test_mode_exemption_set( array $args ): void {
-		$value = $this->validate_state_argument( $args );
-
-		$success = 'default' === $value
-			? $this->test_mode_exemption_updater->reset( SettingsChangeChannel::Cli )
-			: $this->test_mode_exemption_updater->set_enabled( 'enabled' === $value, SettingsChangeChannel::Cli );
-		if ( ! $success ) {
-			$this->legacy_proxy->call_static( WP_CLI::class, 'error', __( 'The test mode setting could not be saved.', 'woocommerce-fraud-protection' ) );
-			return;
-		}
-
-		$this->legacy_proxy->call_static( WP_CLI::class, 'success', __( 'The test mode setting was updated.', 'woocommerce-fraud-protection' ) );
-	}
-
-	/**
 	 * Show local Fraud Protection status.
 	 *
 	 * @internal
@@ -350,7 +300,6 @@ class FraudProtectionCommands {
 		$this->write_line( __( 'Automatic blocking source', 'woocommerce-fraud-protection' ), $this->automatic_protection->get_source()->value );
 		$opted_out_at = $this->automatic_protection->get_opted_out_at();
 		$this->write_line( __( 'Automatic blocking opted out at', 'woocommerce-fraud-protection' ), null === $opted_out_at ? __( 'Not opted out', 'woocommerce-fraud-protection' ) : $opted_out_at . ' UTC' );
-		$this->write_line( __( 'Test mode exemption status', 'woocommerce-fraud-protection' ), $this->test_mode_exemption->get_status()->value );
 		$this->write_line( __( 'Jetpack blog ID', 'woocommerce-fraud-protection' ), self::value_or_unavailable( $this->get_jetpack_blog_id() ) );
 		$this->write_line( __( 'Required schema version', 'woocommerce-fraud-protection' ), (string) $schema_status['required_version'] );
 		$this->write_line( __( 'Installed schema version', 'woocommerce-fraud-protection' ), (string) $schema_status['installed_version'] );

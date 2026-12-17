@@ -24,7 +24,6 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Rules\RuleEvaluator;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSetting;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSetting;
 use Automattic\WooCommerce\FraudProtection\Tests\FraudProtectionUnitTestCase;
 
 /**
@@ -253,7 +252,7 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 		$automatic_protection->expects( $this->once() )->method( 'get_status' )->willThrowException( new \RuntimeException( 'Broken option filter' ) );
 
 		$decision_handler = new DecisionHandler();
-		$decision_handler->init( $this->createMock( SessionEventRecorder::class ), $rule_evaluator, $automatic_protection, new TestModeExemptionSetting() );
+		$decision_handler->init( $this->createMock( SessionEventRecorder::class ), $rule_evaluator, $automatic_protection );
 		$this->sut->init(
 			$this->data_collector,
 			$this->api_client,
@@ -1807,7 +1806,7 @@ class SessionVerifierTest extends FraudProtectionUnitTestCase {
 		);
 
 		$decision_handler = new DecisionHandler();
-		$decision_handler->init( $event_recorder ?? $this->createMock( SessionEventRecorder::class ), $rule_evaluator, $this->createMock( AutomaticProtectionSetting::class ), new TestModeExemptionSetting() );
+		$decision_handler->init( $event_recorder ?? $this->createMock( SessionEventRecorder::class ), $rule_evaluator, $this->createMock( AutomaticProtectionSetting::class ) );
 		$this->sut->init(
 			$this->data_collector,
 			$this->api_client,

@@ -1,7 +1,8 @@
 *** WooCommerce Fraud Protection Changelog ***
 
 YYYY-xx-xx - version 0.4.1
-* Added - A new "Don't block payments automatically in test mode" setting, also available as `wp wc fraud-protection test-mode-exemption set`, lets stores run automated checkout tests while a payment method such as WooPayments, Stripe, PayPal Payments, or Square is in test mode; these attempts show as "Allowed, test mode" in the payment activity list, and block rules still apply.
+* Updated - Payments made while the payment method, such as WooPayments, Stripe, PayPal Payments, or Square, is in test mode are no longer blocked automatically, so automated checkout tests can run; these attempts show as "Allowed, test mode" in the payment activity list, and block rules still apply.
+* Dev - New `woocommerce_fraud_protection_block_test_mode_payments` filter to block flagged test mode payments automatically, like live ones.
 * Fixed - Checkouts that need no payment, such as free orders, are no longer analyzed or blocked. Free trials that keep a payment method for later renewals are still analyzed.
 * Fixed - A matching custom block rule is now enforced when an unexpected error occurs later in the analysis of the payment attempt, such as a failure to save the order, instead of the attempt being allowed. A failure to link the analysis to the order no longer stops the analysis, so its result applies, including a block when automatic blocking is on.
 

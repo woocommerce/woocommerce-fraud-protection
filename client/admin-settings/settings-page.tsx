@@ -19,7 +19,6 @@ export function FraudProtectionSettingsPage() {
 		savedSettings,
 		settings,
 		setAutomaticProtection,
-		setTestModeExemption,
 	} = useFraudProtectionSettings();
 
 	useUnsavedChangesGuard( isDirty, discardChanges );
@@ -33,7 +32,7 @@ export function FraudProtectionSettingsPage() {
 		);
 	} else if ( error?.operation === 'save' ) {
 		errorMessage = __(
-			'The fraud prevention settings could not be saved.',
+			'The automatic blocking setting could not be saved.',
 			'woocommerce-fraud-protection'
 		);
 	}
@@ -60,8 +59,6 @@ export function FraudProtectionSettingsPage() {
 				controlsDisabled={ controlsDisabled }
 				isLoading={ isLoading }
 				onChange={ setAutomaticProtection }
-				testModeExemption={ settings?.test_mode_exemption ?? false }
-				onTestModeExemptionChange={ setTestModeExemption }
 				flaggedByFraudPreventionCount={
 					performance?.flagged_by_fraud_prevention ?? 0
 				}

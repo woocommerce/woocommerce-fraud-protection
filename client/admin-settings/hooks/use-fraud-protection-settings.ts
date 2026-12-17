@@ -21,12 +21,8 @@ export function useFraudProtectionSettings() {
 			settings,
 		};
 	}, [] );
-	const {
-		discardChanges,
-		saveSettings,
-		setAutomaticProtection,
-		setTestModeExemption,
-	} = useDispatch( settingsStore );
+	const { discardChanges, saveSettings, setAutomaticProtection } =
+		useDispatch( settingsStore );
 	const { createSuccessNotice } = useDispatch( noticesStore );
 
 	const save = async () => {
@@ -55,6 +51,5 @@ export function useFraudProtectionSettings() {
 		discardChanges,
 		save,
 		setAutomaticProtection,
-		setTestModeExemption,
 	};
 }

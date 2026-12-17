@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-
-import { InfoPopover } from '../components/info-popover';
+import { Popover } from '@wordpress/ui';
+import { Icon, info } from '@wordpress/icons';
 
 type OutcomeInfoProps = {
 	ariaLabel: string;
@@ -8,13 +8,42 @@ type OutcomeInfoProps = {
 	children: ReactNode;
 };
 
-// The info button that explains a payment attempt's outcome.
-export function OutcomeInfo( props: OutcomeInfoProps ) {
+export function OutcomeInfo( {
+	ariaLabel,
+	title,
+	children,
+}: OutcomeInfoProps ) {
 	return (
-		<InfoPopover
-			{ ...props }
-			className="wc-fraud-protection-checkout-attempts__outcome-info"
-			popupClassName="wc-fraud-protection-checkout-attempts__outcome-popover"
-		/>
+		<Popover.Root>
+			<Popover.Trigger
+				openOnHover
+				render={
+					<button
+						type="button"
+						className="wc-fraud-protection-checkout-attempts__outcome-info"
+						aria-label={ ariaLabel }
+					>
+						<Icon
+							className="wc-fraud-protection-checkout-attempts__outcome-info-icon"
+							icon={ info }
+							size={ 24 }
+							fill="currentColor"
+							aria-hidden="true"
+						/>
+					</button>
+				}
+			/>
+			<Popover.Popup
+				className="wc-fraud-protection-checkout-attempts__outcome-popover"
+				positioner={
+					<Popover.Positioner side="bottom" sideOffset={ 8 } />
+				}
+			>
+				<Popover.Title className="screen-reader-text">
+					{ title }
+				</Popover.Title>
+				{ children }
+			</Popover.Popup>
+		</Popover.Root>
 	);
 }

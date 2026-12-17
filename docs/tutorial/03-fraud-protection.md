@@ -265,7 +265,7 @@ flowchart TD
     H --> J{"Block and automatic<br/>protection disabled?"}
     I --> J
     J -- yes --> K["Use Allow"]
-    J -- no --> L{"Block, test mode payment<br/>and test mode exempt?"}
+    J -- no --> L{"Block and test mode<br/>payment?"}
     L -- yes --> M["Use Allow<br/>(test_mode trigger)"]
     L -- no --> Z["Record and return"]
     K --> Z
@@ -277,7 +277,7 @@ The order matters:
 - **Merchant rules win.** A rule is the merchant's explicit choice, so it overrides the service, the `automated_decision` filter and the automatic-protection setting. Since 0.4.0, it also overrides a decision supplied through the skip filter, unless the supplier turned that off. A block rule blocks even when automatic protection is off.
 - **The filter can override automated decisions only.** Extensions use `woocommerce_fraud_protection_automated_decision` to allowlist trusted customers, for example. If a callback throws or returns garbage, the decision that entered the filter stands. An error must not turn a block into an allow, nor create a new block.
 - **Automatic protection comes after the filter.** When a merchant turns automatic blocking off, automated blocks become allows, but they're still recorded as blocks, so the merchant can see what would have happened.
-- **Test mode payments can be exempted.** With automatic blocking on, the merchant can also choose not to block payments made in test mode, so automated tests of the checkout keep working. An attempt counts as a test mode payment only when its resolved payment data has `transaction_mode` `test`, which the gateway's compatibility layer or its own payment data resolver reads from the gateway's configuration on the server. An `unknown` mode keeps the attempt protected. The exempted block is recorded with the `test_mode` trigger, and block rules still apply.
+- **Test mode payments aren't blocked automatically.** Automated tests of the checkout keep working while the gateway is in test mode. An attempt counts as a test mode payment only when its resolved payment data has `transaction_mode` `test`, which the gateway's compatibility layer or its own payment data resolver reads from the gateway's configuration on the server. An `unknown` mode keeps the attempt protected. The block that isn't enforced is recorded with the `test_mode` trigger, and block rules still apply. A site that wants test mode payments blocked like live ones, for example to test automatic blocking, returns `true` from the `woocommerce_fraud_protection_block_test_mode_payments` filter.
 
 ## What happens after the decision
 

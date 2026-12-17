@@ -54,7 +54,7 @@ All routes are under the `wc-admin` namespace and require the `manage_woocommerc
 
 | Route | Methods | Controller | Purpose |
 |-------|---------|------------|---------|
-| `/wc-admin/fraud-protection/settings` | `GET`, `POST`/`PUT`/`PATCH` | `SettingsRestController` | Read and change settings: `automatic_protection` and `test_mode_exemption`. An update must include at least one of them; a setting it leaves out keeps its value. The settings are stored one at a time, so a save error carries the stored values in its `settings` data, which the settings page shows. |
+| `/wc-admin/fraud-protection/settings` | `GET`, `POST`/`PUT`/`PATCH` | `SettingsRestController` | Read and change settings, including automatic protection |
 | `/wc-admin/fraud-protection/sessions` | `GET` | `SessionsRestController` | Page, sort, filter and search the Payment activity list (checkout attempts). Returns an error when the attempts' rules can't be read, rather than rows without them. |
 | `/wc-admin/fraud-protection/sessions/payment-methods` | `GET` | `SessionsRestController` | Payment methods for the list's filter |
 | `/wc-admin/fraud-protection/rules` | `GET`, `POST` | `RulesRestController` | List and create rules |
@@ -74,10 +74,10 @@ With automatic protection off, an automated block is still recorded with `decisi
 
 ### Test mode exemption
 
-The merchant can exempt payments made in test mode from automatic blocking, so automated checkout tests on a store in test mode aren't blocked. The settings page shows it as **Don't block payments automatically in test mode**, under the automatic blocking checkbox, with its explanation in a popover that opens from a "?" button. While automatic blocking is unchecked, the checkbox is disabled and shown unchecked, since nothing is blocked automatically then; the stored value doesn't change, and the checkbox shows it again when automatic blocking is checked.
+Automatic blocking doesn't apply to payments made in test mode, so automated checkout tests on a store in test mode aren't blocked. There is no setting for it.
 
-- The setting is stored in `woocommerce_fraud_protection_test_mode_exemption` (`yes` or `no`). Without the option, the code default applies: disabled. `TestModeExemptionSetting` reads and writes it, and `TestModeExemptionSettingUpdater` changes it for the REST route and WP-CLI and records the change in telemetry.
-- `DecisionHandler` applies it after the automatic-protection setting: a block isn't enforced when the exemption is on and the attempt's resolved payment data has `transaction_mode` `test`. The mode comes from the gateway's configuration on the server, through its compatibility layer or its own payment data resolver (see [Compatibility layers](compatibility-layers.md)). `unknown`, `live` and missing payment data keep the attempt protected.
+- `DecisionHandler` applies the exemption after the automatic-protection setting: a block isn't enforced when the attempt's resolved payment data has `transaction_mode` `test`. The mode comes from the gateway's configuration on the server, through its compatibility layer or its own payment data resolver (see [Compatibility layers](compatibility-layers.md)). `unknown`, `live` and missing payment data keep the attempt protected.
+- The [`woocommerce_fraud_protection_block_test_mode_payments`](../api-reference.md#woocommerce_fraud_protection_block_test_mode_payments) filter keeps automatic blocking for test mode payments when it returns `true`, for example to test automatic blocking with a gateway in test mode. A callback that throws or returns a value that isn't a boolean is logged, forwarded to the platform log, and leaves the payment unblocked.
 - Merchant block rules are enforced either way, and the exemption has no effect while automatic protection is off.
 - An exempted block is recorded with `final_status = allowed` and the `test_mode` trigger, which the Payment activity list shows as **Allowed, test mode**. As for any row, `decision` keeps the decision the service returned, which is a synthetic `allow` when the verification failed open and the block came from the `woocommerce_fraud_protection_automated_decision` filter.
 
@@ -112,10 +112,9 @@ These commands are available whatever the gates say:
 
 | Command | Purpose |
 |---------|---------|
-| `wp wc fraud-protection status` | Local status: version, installation type, merchant-facing features and automatic blocking status, source and opt-out date, test mode exemption status, Jetpack blog ID, schema versions and install state, tables, database charset and collation, next pruning action |
+| `wp wc fraud-protection status` | Local status: version, installation type, merchant-facing features and automatic blocking status, source and opt-out date, Jetpack blog ID, schema versions and install state, tables, database charset and collation, next pruning action |
 | `wp wc fraud-protection native-integrations list` | Native integrations declared by gateways and extensions, one row per declaration. `--id` prints only those declared under one gateway ID or plugin slug; `--fields` and `--format` (`table`, `csv`, `json`, `yaml` or `count`) work as usual. See the [API reference](../api-reference.md#wp-cli). |
 | `wp wc fraud-protection automatic-protection set <state>` | Set automatic blocking to `enabled` or `disabled`, or to `default`, which deletes the stored setting and its dates |
-| `wp wc fraud-protection test-mode-exemption set <state>` | Set whether automatic blocking skips payments made in test mode: `enabled`, `disabled`, or `default`, which deletes the option (disabled) |
 | `wp wc fraud-protection merchant-facing-features set <state>` | Set the merchant-facing features to `enabled` or `disabled`, or to `default`, which deletes the option |
 | `wp wc fraud-protection database install` | Install or upgrade the schema now, bypassing the retry limits (see [Schema installation](data-and-storage.md#schema-management)). Refuses a stored schema version newer than the plugin's. |
 | `wp wc fraud-protection payment-attempts prune` | Prune attempts log rows older than 30 days now. Fails while the schema is incomplete. |
@@ -168,8 +167,8 @@ The [AGENTS.md logging section](../../AGENTS.md#hooks-logging-and-errors) has th
 
 `SettingsTelemetry`:
 
-- adds the plugin's settings state, 30-day attempt outcome counts and rule counts to WooCommerce's usage tracking (`woocommerce_tracker_data`). The settings state includes `test_mode_exemption_status`, and the counts include `test_mode_allows_30d`, the attempts allowed by the test mode exemption;
-- records its own Tracks events, `fraud_protection_automatic_protection_changed`, `fraud_protection_test_mode_exemption_changed` and `fraud_protection_rule_changed`. The automatic protection event's `channel` is `settings`, `cli` or `auto_enroll`. The test mode exemption event has the `state` (`enabled`, `disabled` or `reset`), the `channel` (`settings` or `cli`), and the `automatic_protection_status` at the time of the change. The rule event's `source` is `rules`, `checkout_attempts` or `api` for changes made through the REST routes, and `cli` for WP-CLI;
+- adds the plugin's settings state, 30-day attempt outcome counts and rule counts to WooCommerce's usage tracking (`woocommerce_tracker_data`). The counts include `test_mode_allows_30d`, the attempts allowed because the payment was made in test mode;
+- records its own Tracks events, `fraud_protection_automatic_protection_changed` and `fraud_protection_rule_changed`. The automatic protection event's `channel` is `settings`, `cli` or `auto_enroll`. The rule event's `source` is `rules`, `checkout_attempts` or `api` for changes made through the REST routes, and `cli` for WP-CLI;
 - adds a view-source property to the settings page's Tracks events.
 
 All of it follows WooCommerce's usage-tracking opt-in.

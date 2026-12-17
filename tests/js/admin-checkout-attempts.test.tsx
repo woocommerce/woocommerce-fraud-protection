@@ -375,7 +375,7 @@ describe( 'checkout attempts outcomes', () => {
 		await userEvent.keyboard( '{Enter}' );
 		expect(
 			await screen.findByText(
-				'Flagged but not blocked because the payment was made in test mode, and automatic blocking was set to skip test mode payments.'
+				"Flagged but not blocked because the payment was made in test mode. Automatic blocking doesn't apply to test mode payments."
 			)
 		).toBeInTheDocument();
 	} );

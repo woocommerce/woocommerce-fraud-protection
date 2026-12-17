@@ -33,6 +33,7 @@ This is the reference for every public part of WooCommerce Fraud Protection: the
     - [woocommerce_fraud_protection_skip_session_verify](#woocommerce_fraud_protection_skip_session_verify)
     - [woocommerce_fraud_protection_register_native_integrations](#woocommerce_fraud_protection_register_native_integrations)
     - [woocommerce_fraud_protection_automated_decision](#woocommerce_fraud_protection_automated_decision)
+    - [woocommerce_fraud_protection_block_test_mode_payments](#woocommerce_fraud_protection_block_test_mode_payments)
     - [woocommerce_fraud_protection_rule_applied](#woocommerce_fraud_protection_rule_applied)
     - [woocommerce_fraud_protection_script_attributes](#woocommerce_fraud_protection_script_attributes)
     - [woocommerce_payment_gateway_supports](#woocommerce_payment_gateway_supports)
@@ -92,7 +93,7 @@ public function verify_session( mixed $session_id, string $source, int $order_id
 | `$order_id` | The order the attempt belongs to, or `0` when no order exists yet. With an order, the plugin stores the verification's session ID on it. |
 | `$request_data` | `payment_method`: the gateway ID. `payment_data`: a flat map of the gateway-specific fields, passed to `woocommerce_fraud_protection_resolved_payment_data` callbacks. The whole array is also passed to `woocommerce_fraud_protection_skip_session_verify` callbacks; `ClassicFormRequestData::build_request_data()` adds `billing_address` and `shipping_address` for classic forms. |
 
-The method returns `FraudDecision::Allow` or `FraudDecision::Block` and never throws. A failure to resolve the payment data or to store the session ID doesn't end verification. An error that does end it returns `FraudDecision::Allow`, unless a merchant rule matched the request before the error, in which case the rule's action is returned. A decision supplied through `woocommerce_fraud_protection_skip_session_verify` is returned without verifying, unless a merchant rule matches the current request; the rule's action is then returned instead. An error before the rules can be checked keeps the supplied decision. Merchant rules, the `woocommerce_fraud_protection_automated_decision` filter, the automatic-protection setting and its test mode exemption are already applied to the returned decision. With the exemption on, an automatic Block, from the service or from the filter, comes back as `FraudDecision::Allow` for a payment that its gateway reports in test mode. The exemption doesn't change the action of a matching merchant rule, which still blocks, or a supplied decision, which is returned as supplied.
+The method returns `FraudDecision::Allow` or `FraudDecision::Block` and never throws. A failure to resolve the payment data or to store the session ID doesn't end verification. An error that does end it returns `FraudDecision::Allow`, unless a merchant rule matched the request before the error, in which case the rule's action is returned. A decision supplied through `woocommerce_fraud_protection_skip_session_verify` is returned without verifying, unless a merchant rule matches the current request; the rule's action is then returned instead. An error before the rules can be checked keeps the supplied decision. Merchant rules, the `woocommerce_fraud_protection_automated_decision` filter, the automatic-protection setting and the test mode exemption are already applied to the returned decision. An automatic Block, from the service or from the filter, comes back as `FraudDecision::Allow` for a payment that its gateway reports in test mode, unless the [`woocommerce_fraud_protection_block_test_mode_payments`](#woocommerce_fraud_protection_block_test_mode_payments) filter returns `true`. The exemption doesn't change the action of a matching merchant rule, which still blocks, or a supplied decision, which is returned as supplied.
 
 The plugin's own verifications pass these sources, which `woocommerce_fraud_protection_skip_session_verify` callbacks can match:
 
@@ -413,7 +414,7 @@ new PaymentMethodData(
 | `$payment_type` | The payment method type at the provider, such as `card`, `sepa_debit`, `ideal` or `link`. |
 | `$is_saved_payment_method` | Whether the shopper pays with a saved payment method. |
 | `$instrument` | The instrument details; an empty instrument when `null`. |
-| `$transaction_mode` | Whether the gateway runs in test or live mode. Set it from the gateway's own configuration, never from request data. When the merchant exempts test mode payments from automatic blocking, a flagged attempt with `PaymentMode::Test` is allowed; leave `PaymentMode::Unknown` when the mode can't be determined, which keeps the attempt protected. |
+| `$transaction_mode` | Whether the gateway runs in test or live mode. Set it from the gateway's own configuration, never from request data. A flagged attempt with `PaymentMode::Test` isn't blocked automatically (see [`woocommerce_fraud_protection_block_test_mode_payments`](#woocommerce_fraud_protection_block_test_mode_payments)); leave `PaymentMode::Unknown` when the mode can't be determined, which keeps the attempt protected. |
 | `$merchant_identifier`, `$merchant_identifier_type` | The merchant's account or location at the provider, and its type. PayPal, Stripe and WooPayments use `account`, and Square uses `location`; other gateways can use other strings. When only the type is known, pass `null` as the identifier: the type is still sent. |
 
 | Method | Description |
@@ -561,7 +562,7 @@ apply_filters( 'woocommerce_fraud_protection_automated_decision', FraudDecision 
 
 `$decision` is `FraudDecision::Allow` or `FraudDecision::Block`; return one of the two. Any other value keeps the received decision, and so does a callback that throws. `$session_data` is the data the verification collected, including `verify_result`: an array with `risk_score` (`float|null`, informational only and subject to change, so do not build thresholds on it) and `payment_method` (the gateway ID).
 
-The filter does not run when a merchant rule decided the verification; see `woocommerce_fraud_protection_rule_applied`. When automatic protection is turned off in the settings, a Block returned by the filter is not enforced either. Neither is a Block returned for a payment that its gateway reports in test mode (see [`PaymentMethodData`](#paymentmethoddata)) when the merchant chose not to block test mode payments automatically.
+The filter does not run when a merchant rule decided the verification; see `woocommerce_fraud_protection_rule_applied`. When automatic protection is turned off in the settings, a Block returned by the filter is not enforced either. Neither is a Block returned for a payment that its gateway reports in test mode, unless [`woocommerce_fraud_protection_block_test_mode_payments`](#woocommerce_fraud_protection_block_test_mode_payments) returns `true`.
 
 ```php
 use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
@@ -575,6 +576,22 @@ add_filter(
 		return $decision;
 	}
 );
+```
+
+### woocommerce_fraud_protection_block_test_mode_payments
+
+Filter. Decides whether automatic blocking applies to a payment that its gateway reports in test mode. Since 0.4.1.
+
+```php
+apply_filters( 'woocommerce_fraud_protection_block_test_mode_payments', bool $block, array $session_data );
+```
+
+By default, automatic blocking doesn't apply to test mode payments, so automated checkout tests can run while the gateway is in test mode. A flagged test mode payment is allowed, and the Payment activity list shows it as **Allowed, test mode**. A payment counts as a test mode payment when its resolved payment data has `PaymentMode::Test` as its transaction mode (see [`PaymentMethodData`](#paymentmethoddata)). Return `true` to block flagged test mode payments as if they were live, for example to test automatic blocking itself.
+
+The filter runs only for a test mode payment that automatic blocking would otherwise block: after `woocommerce_fraud_protection_automated_decision`, and only while automatic protection is on. `$block` is `false`, and `$session_data` is the same array that `woocommerce_fraud_protection_automated_decision` receives. A value that isn't a boolean, or a callback that throws, leaves the payment unblocked. Merchant block rules apply in test mode either way.
+
+```php
+add_filter( 'woocommerce_fraud_protection_block_test_mode_payments', '__return_true' );
 ```
 
 ### woocommerce_fraud_protection_rule_applied

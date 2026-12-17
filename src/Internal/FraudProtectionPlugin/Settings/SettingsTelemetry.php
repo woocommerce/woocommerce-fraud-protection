@@ -34,13 +34,6 @@ class SettingsTelemetry {
 	private AutomaticProtectionSetting $automatic_protection;
 
 	/**
-	 * Test mode exemption setting.
-	 *
-	 * @var TestModeExemptionSetting
-	 */
-	private TestModeExemptionSetting $test_mode_exemption;
-
-	/**
 	 * Session event store.
 	 *
 	 * @var SessionEventStore
@@ -68,7 +61,6 @@ class SettingsTelemetry {
 	 *
 	 * @param MerchantFacingFeaturesGate $merchant_facing_features_gate Merchant-facing features gate.
 	 * @param AutomaticProtectionSetting $automatic_protection          Automatic-protection setting.
-	 * @param TestModeExemptionSetting   $test_mode_exemption           Test mode exemption setting.
 	 * @param SessionEventStore          $session_event_store           Session event store.
 	 * @param RuleStore                  $rule_store                    Rule store.
 	 * @param FraudProtectionLogger      $logger                        Logger instance.
@@ -76,14 +68,12 @@ class SettingsTelemetry {
 	final public function init(
 		MerchantFacingFeaturesGate $merchant_facing_features_gate,
 		AutomaticProtectionSetting $automatic_protection,
-		TestModeExemptionSetting $test_mode_exemption,
 		SessionEventStore $session_event_store,
 		RuleStore $rule_store,
 		FraudProtectionLogger $logger
 	): void {
 		$this->merchant_facing_features_gate = $merchant_facing_features_gate;
 		$this->automatic_protection          = $automatic_protection;
-		$this->test_mode_exemption           = $test_mode_exemption;
 		$this->session_event_store           = $session_event_store;
 		$this->rule_store                    = $rule_store;
 		$this->logger                        = $logger;
@@ -139,7 +129,6 @@ class SettingsTelemetry {
 		$plugin['automatic_protection_status']       = $this->automatic_protection->get_status()->value;
 		$plugin['automatic_protection_source']       = $this->automatic_protection->get_source()->value;
 		$plugin['automatic_protection_opted_out_at'] = $this->automatic_protection->get_opted_out_at();
-		$plugin['test_mode_exemption_status']        = $this->test_mode_exemption->get_status()->value;
 
 		try {
 			$performance                               = $this->session_event_store->get_performance_counts();
@@ -194,32 +183,6 @@ class SettingsTelemetry {
 		}
 
 		$this->record_tracks_event( 'fraud_protection_automatic_protection_changed', $properties );
-	}
-
-	/**
-	 * Record a confirmed test mode exemption transition.
-	 *
-	 * The automatic-protection status is included because the exemption only
-	 * changes the outcome while automatic protection is enabled. When it can't
-	 * be read, the event is recorded without it: the setting change it reports
-	 * is already stored.
-	 *
-	 * @param TestModeExemptionChange $change  Setting change.
-	 * @param SettingsChangeChannel   $channel Change channel.
-	 */
-	public function record_test_mode_exemption_change( TestModeExemptionChange $change, SettingsChangeChannel $channel ): void {
-		$properties = array(
-			'state'   => $change->value,
-			'channel' => $channel->value,
-		);
-
-		try {
-			$properties['automatic_protection_status'] = $this->automatic_protection->get_status()->value;
-		} catch ( \Throwable $error ) {
-			$this->log_aggregate_failure( 'automatic_protection_status', $error );
-		}
-
-		$this->record_tracks_event( 'fraud_protection_test_mode_exemption_changed', $properties );
 	}
 
 	/**

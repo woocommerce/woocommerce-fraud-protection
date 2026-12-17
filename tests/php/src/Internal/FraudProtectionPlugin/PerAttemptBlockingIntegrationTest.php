@@ -19,7 +19,6 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Rules\RuleEvaluator;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionDataCollector;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSetting;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSetting;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\VisitorIpResolver;
 use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
 
@@ -79,7 +78,7 @@ class PerAttemptBlockingIntegrationTest extends FraudProtectionUnitTestCase {
 		$this->api_client->init( wc_get_container()->get( VisitorIpResolver::class ), $session_id_normalizer );
 
 		$decision_handler = new DecisionHandler();
-		$decision_handler->init( $this->createMock( SessionEventRecorder::class ), $this->createMock( RuleEvaluator::class ), $this->automatic_protection, new TestModeExemptionSetting() );
+		$decision_handler->init( $this->createMock( SessionEventRecorder::class ), $this->createMock( RuleEvaluator::class ), $this->automatic_protection );
 
 		$session_verifier = new SessionVerifier();
 		$session_verifier->init(

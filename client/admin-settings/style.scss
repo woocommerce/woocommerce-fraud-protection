@@ -215,27 +215,3 @@ body:has( #wc-fraud-protection-settings.is-drill-down ) {
 .wc-fraud-protection-rules__dialog-portal {
 	--wp-ui-dialog-z-index: #{z-index('.components-modal__screen-overlay')};
 }
-
-// CheckboxControl dims only the box of a disabled checkbox: dim its label too.
-.wc-fraud-protection-settings__content
-	.wc-fraud-protection-settings__test-mode-control:has(input:disabled)
-	label {
-	color: var(--wpds-color-foreground-interactive-neutral-disabled);
-}
-
-.wc-fraud-protection-settings__content .wc-fraud-protection-settings__help-tip {
-	color: var(--wpds-color-foreground-content-neutral-weak);
-	cursor: help;
-}
-
-// Width and z-index come from InfoPopover.
-.wc-fraud-protection-settings__help-tip-popover {
-
-	p {
-		margin: 0;
-	}
-
-	p + p {
-		margin-top: var(--wpds-dimension-gap-sm);
-	}
-}

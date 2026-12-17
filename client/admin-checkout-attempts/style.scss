@@ -171,9 +171,21 @@
 		gap: 6px;
 	}
 
-	// The info icon that carries an outcome explanation (see InfoPopover).
+	// The info icon that carries an outcome explanation.
 	.wc-fraud-protection-checkout-attempts__outcome-info {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0;
+		border: 0;
+		background: none;
 		color: $gray-700;
+		cursor: pointer;
+	}
+
+	.wc-fraud-protection-checkout-attempts__outcome-info-icon {
+		width: 24px;
+		height: 24px;
 	}
 
 	// Email and IP cells hold the value and, when a rule targets it, a chip. By
@@ -233,8 +245,20 @@
 	--wp-ui-drawer-z-index: 100001;
 }
 
-// The outcome explanation's width and z-index come from InfoPopover.
+// The outcome explanation renders in the portaled Popover, which
+// already supplies a light surface with its own padding and border. Just cap its
+// width and, like the enable drawer, lift it above the WordPress admin chrome:
+// the popover's z-index defaults to `initial` (auto), so admin layers would
+// otherwise paint over it. Scoped through the portal that holds our popover.
+[data-base-ui-portal]:has(
+		.wc-fraud-protection-checkout-attempts__outcome-popover
+	) {
+	--wp-ui-popover-z-index: 100001;
+}
+
 .wc-fraud-protection-checkout-attempts__outcome-popover {
+	max-width: 320px;
+
 	// Opening the popover by click moves focus to its link, and wp-admin's
 	// `a:focus` rule draws a focus ring even for mouse focus. Keep the ring for
 	// keyboard focus only.

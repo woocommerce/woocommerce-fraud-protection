@@ -11,12 +11,8 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Logging\FraudProtectio
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventStore;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSetting;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSettingUpdater;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingsChangeChannel;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingsRestController;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\SettingsTelemetry;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionChange;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSetting;
-use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\TestModeExemptionSettingUpdater;
 
 /**
  * Tests for SettingsRestController.
@@ -25,19 +21,12 @@ class SettingsRestControllerTest extends \WC_REST_Unit_Test_Case {
 
 	private const OPTION_NAME              = 'woocommerce_fraud_protection_automatic_protection';
 	private const OPT_OUT_DATE_OPTION_NAME = 'woocommerce_fraud_protection_automatic_protection_opted_out_at';
-	private const TEST_MODE_OPTION_NAME    = 'woocommerce_fraud_protection_test_mode_exemption';
 
 	/** @var AutomaticProtectionSetting */
 	private $setting;
 
 	/** @var SessionEventStore&\PHPUnit\Framework\MockObject\MockObject */
 	private $event_store;
-
-	/** @var TestModeExemptionSetting */
-	private $test_mode_exemption;
-
-	/** @var TestModeExemptionSettingUpdater */
-	private $test_mode_exemption_updater;
 
 	/** @var AutomaticProtectionSettingUpdater */
 	private $updater;
@@ -64,8 +53,6 @@ class SettingsRestControllerTest extends \WC_REST_Unit_Test_Case {
 		$GLOBALS['wp_rest_server'] = $this->server;
 		$this->setting             = new AutomaticProtectionSetting();
 		$this->setting->reset();
-		$this->test_mode_exemption = new TestModeExemptionSetting();
-		$this->test_mode_exemption->reset();
 		$this->performance_counts = array(
 			'flagged_by_fraud_prevention' => 0,
 			'blocked_automatically'       => 0,
@@ -77,10 +64,8 @@ class SettingsRestControllerTest extends \WC_REST_Unit_Test_Case {
 		$this->telemetry = $this->createMock( SettingsTelemetry::class );
 		$this->updater   = new AutomaticProtectionSettingUpdater();
 		$this->updater->init( $this->setting, $this->telemetry, $this->createMock( FraudProtectionLogger::class ) );
-		$this->test_mode_exemption_updater = new TestModeExemptionSettingUpdater();
-		$this->test_mode_exemption_updater->init( $this->test_mode_exemption, $this->telemetry );
 		$this->sut = new SettingsRestController();
-		$this->sut->init( $this->setting, $this->updater, $this->event_store, $this->test_mode_exemption, $this->test_mode_exemption_updater );
+		$this->sut->init( $this->setting, $this->updater, $this->event_store );
 		$this->sut->register_routes();
 		wp_set_current_user( 1 );
 	}
@@ -97,7 +82,6 @@ class SettingsRestControllerTest extends \WC_REST_Unit_Test_Case {
 				'automatic_protection'            => true,
 				'automatic_protection_opted_out'  => false,
 				'automatic_protection_enabled_at' => null,
-				'test_mode_exemption'             => false,
 				'performance'                     => $this->performance_counts,
 			),
 			$response->get_data()
@@ -157,7 +141,6 @@ class SettingsRestControllerTest extends \WC_REST_Unit_Test_Case {
 				'automatic_protection'            => false,
 				'automatic_protection_opted_out'  => false,
 				'automatic_protection_enabled_at' => null,
-				'test_mode_exemption'             => false,
 			),
 			$response->get_data()
 		);
@@ -170,7 +153,7 @@ class SettingsRestControllerTest extends \WC_REST_Unit_Test_Case {
 	public function test_get_returns_error_when_performance_query_fails(): void {
 		$event_store = $this->createMock( SessionEventStore::class );
 		$event_store->method( 'get_performance_counts' )->willThrowException( new \RuntimeException( 'Database details' ) );
-		$this->sut->init( $this->setting, $this->updater, $event_store, $this->test_mode_exemption, $this->test_mode_exemption_updater );
+		$this->sut->init( $this->setting, $this->updater, $event_store );
 
 		$response = $this->server->dispatch( new \WP_REST_Request( 'GET', '/wc-admin/fraud-protection/settings' ) );
 
@@ -191,7 +174,6 @@ class SettingsRestControllerTest extends \WC_REST_Unit_Test_Case {
 
 		$this->assertSame( 400, $response->get_status() );
 		$this->assertNull( get_option( self::OPTION_NAME, null ) );
-		$this->assertNull( get_option( self::TEST_MODE_OPTION_NAME, null ) );
 	}
 
 	/**
@@ -201,90 +183,8 @@ class SettingsRestControllerTest extends \WC_REST_Unit_Test_Case {
 	 */
 	public function invalid_request_provider(): array {
 		return array(
-			'missing setting'          => array( array() ),
-			'invalid value'            => array( array( 'automatic_protection' => 'invalid' ) ),
-			'invalid test mode value'  => array( array( 'test_mode_exemption' => 'invalid' ) ),
-			'one invalid value of two' => array(
-				array(
-					'automatic_protection' => true,
-					'test_mode_exemption'  => 'invalid',
-				),
-			),
-		);
-	}
-
-	/**
-	 * @testdox A test mode exemption update stores and returns it without changing automatic blocking.
-	 */
-	public function test_post_stores_test_mode_exemption_only(): void {
-		$this->telemetry->expects( $this->once() )
-			->method( 'record_test_mode_exemption_change' )
-			->with( TestModeExemptionChange::Enabled, SettingsChangeChannel::Settings );
-		$this->telemetry->expects( $this->never() )->method( 'record_automatic_protection_change' );
-
-		$response = $this->server->dispatch( $this->post_request( array( 'test_mode_exemption' => true ) ) );
-
-		$this->assertSame( 200, $response->get_status() );
-		$this->assertTrue( $response->get_data()['test_mode_exemption'] );
-		$this->assertSame( 'yes', get_option( self::TEST_MODE_OPTION_NAME ) );
-		$this->assertNull( get_option( self::OPTION_NAME, null ), 'Automatic blocking must keep its default when the request leaves it out' );
-
-		$read = $this->server->dispatch( new \WP_REST_Request( 'GET', '/wc-admin/fraud-protection/settings' ) );
-		$this->assertTrue( $read->get_data()['test_mode_exemption'] );
-	}
-
-	/**
-	 * @testdox An update with both settings stores both.
-	 */
-	public function test_post_stores_both_settings(): void {
-		$this->test_mode_exemption->set_enabled( true );
-
-		$response = $this->server->dispatch(
-			$this->post_request(
-				array(
-					'automatic_protection' => false,
-					'test_mode_exemption'  => false,
-				)
-			)
-		);
-
-		$this->assertSame( 200, $response->get_status() );
-		$this->assertFalse( $response->get_data()['automatic_protection'] );
-		$this->assertFalse( $response->get_data()['test_mode_exemption'] );
-		$this->assertSame( 'no', get_option( self::OPTION_NAME ) );
-		$this->assertSame( 'no', get_option( self::TEST_MODE_OPTION_NAME ) );
-	}
-
-	/**
-	 * @testdox A test mode exemption storage failure after a stored automatic blocking change returns an error with the stored values.
-	 */
-	public function test_test_mode_exemption_storage_failure_returns_error_with_stored_values(): void {
-		add_filter( 'pre_update_option_' . self::TEST_MODE_OPTION_NAME, '__return_false' );
-
-		$response = $this->server->dispatch(
-			$this->post_request(
-				array(
-					'automatic_protection' => false,
-					'test_mode_exemption'  => true,
-				)
-			)
-		);
-
-		remove_filter( 'pre_update_option_' . self::TEST_MODE_OPTION_NAME, '__return_false' );
-		$this->assertSame( 500, $response->get_status() );
-		$data = $response->get_data();
-		$this->assertSame( 'woocommerce_fraud_protection_setting_not_saved', $data['code'] );
-		$this->assertSame( 'The test mode setting could not be saved.', $data['message'] );
-		$this->assertSame( 'no', get_option( self::OPTION_NAME ), 'The automatic blocking change was stored before the failure' );
-		$this->assertSame(
-			array(
-				'automatic_protection'            => false,
-				'automatic_protection_opted_out'  => false,
-				'automatic_protection_enabled_at' => null,
-				'test_mode_exemption'             => false,
-			),
-			$data['data']['settings'],
-			'The error must carry the stored values, so the client can show them'
+			'missing setting' => array( array() ),
+			'invalid value'   => array( array( 'automatic_protection' => 'invalid' ) ),
 		);
 	}
 
