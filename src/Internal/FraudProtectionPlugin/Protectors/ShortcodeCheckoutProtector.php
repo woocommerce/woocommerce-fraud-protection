@@ -64,22 +64,32 @@ class ShortcodeCheckoutProtector {
 	private BlackboxScriptHandler $blackbox_script_handler;
 
 	/**
+	 * Keeper of the decisions for checkout submissions that arrive twice.
+	 *
+	 * @var DuplicateCheckoutSubmissions
+	 */
+	private DuplicateCheckoutSubmissions $duplicate_submissions;
+
+	/**
 	 * Initialize with dependencies.
 	 *
 	 * @internal
 	 *
-	 * @param SessionVerifier       $session_verifier        The session verifier instance.
-	 * @param BlockedSessionMessage $blocked_session_message The blocked-session message generator.
-	 * @param BlackboxScriptHandler $blackbox_script_handler The shared Blackbox script handler.
+	 * @param SessionVerifier              $session_verifier        The session verifier instance.
+	 * @param BlockedSessionMessage        $blocked_session_message The blocked-session message generator.
+	 * @param BlackboxScriptHandler        $blackbox_script_handler The shared Blackbox script handler.
+	 * @param DuplicateCheckoutSubmissions $duplicate_submissions   Keeper of the decisions for repeated submissions.
 	 */
 	final public function init(
 		SessionVerifier $session_verifier,
 		BlockedSessionMessage $blocked_session_message,
-		BlackboxScriptHandler $blackbox_script_handler
+		BlackboxScriptHandler $blackbox_script_handler,
+		DuplicateCheckoutSubmissions $duplicate_submissions
 	): void {
 		$this->session_verifier        = $session_verifier;
 		$this->blocked_session_message = $blocked_session_message;
 		$this->blackbox_script_handler = $blackbox_script_handler;
+		$this->duplicate_submissions   = $duplicate_submissions;
 	}
 
 	/**
@@ -183,13 +193,16 @@ class ShortcodeCheckoutProtector {
 		}
 
 		$request_data = $this->build_request_data( $posted_data );
+		$session_id   = $this->get_submitted_session_id();
 
 		$decision = $this->session_verifier->verify_session(
-			$this->get_submitted_session_id(),
+			$session_id,
 			self::SOURCE,
 			0, // No order_id yet — pre-order hook. Cart data used instead.
 			$request_data
 		);
+
+		$this->duplicate_submissions->keep_decision( self::SOURCE, $session_id, $this->session_verifier->last_verified_session_id(), $decision, $request_data );
 
 		if ( FraudDecision::Block === $decision ) {
 			$errors->add(

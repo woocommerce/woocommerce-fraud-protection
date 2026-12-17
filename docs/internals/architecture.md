@@ -170,6 +170,7 @@ Every hook the plugin attaches to, grouped by purpose, then the hooks it fires. 
 | `woocommerce_add_payment_method_form_is_valid` | filter | `AddPaymentMethodProtector` | Verify; return `false` on a block |
 | `woocommerce_checkout_order_created` | action | `SessionVerifier` | Copy the session ID to the new classic-checkout order |
 | `woocommerce_fraud_protection_skip_session_verify` | filter | `GatewayRequestVerifier`, `WcposCompat` | Supply a decision kept from an earlier request, for gateways and the compatibility layers, or the POS decision |
+| `woocommerce_fraud_protection_skip_session_verify` (20) | filter | `DuplicateCheckoutSubmissions` | Give a block or classic checkout submission that arrives twice the decision of its first verification |
 | `woocommerce_fraud_protection_resolved_payment_data` | filter | `GatewayPaymentData` | Resolve the payment instrument with the gateways' resolvers, or the compatibility layers' |
 
 ### Script loading

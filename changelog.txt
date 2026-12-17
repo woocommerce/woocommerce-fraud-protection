@@ -1,6 +1,7 @@
 *** WooCommerce Fraud Protection Changelog ***
 
 YYYY-xx-xx - version 0.4.1
+* Fixed - When the same checkout submission reaches the store twice, for example because a payment gateway's script posts the checkout form again, the second request now gets the result of the first one instead of being blocked.
 * Fixed - Checkouts that need no payment, such as free orders, are no longer analyzed or blocked. Free trials that keep a payment method for later renewals are still analyzed.
 * Fixed - A matching custom block rule is now enforced when an unexpected error occurs later in the analysis of the payment attempt, such as a failure to save the order, instead of the attempt being allowed. A failure to link the analysis to the order no longer stops the analysis, so its result applies, including a block when automatic blocking is on.
 

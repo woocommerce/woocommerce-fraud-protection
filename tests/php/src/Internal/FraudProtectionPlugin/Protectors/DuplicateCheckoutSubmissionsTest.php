@@ -1,0 +1,345 @@
+<?php
+/**
+ * DuplicateCheckoutSubmissionsTest class file.
+ */
+
+declare( strict_types = 1 );
+
+namespace Automattic\WooCommerce\Tests\Internal\FraudProtectionPlugin\Protectors;
+
+use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
+use Automattic\WooCommerce\FraudProtection\SessionIdNormalizer;
+use Automattic\WooCommerce\FraudProtection\SessionVerifier;
+use Automattic\WooCommerce\FraudProtection\SuppliedDecision;
+use Automattic\WooCommerce\FraudProtection\Tests\FraudProtectionUnitTestCase;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ApiClient;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\PaymentDataResolver;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\DuplicateCheckoutSubmissions;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionDataCollector;
+
+/**
+ * Tests for the DuplicateCheckoutSubmissions class.
+ *
+ * @covers \Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\DuplicateCheckoutSubmissions
+ */
+class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
+
+	/**
+	 * The System Under Test.
+	 *
+	 * @var DuplicateCheckoutSubmissions
+	 */
+	private DuplicateCheckoutSubmissions $sut;
+
+	/**
+	 * Session verifier that calls the mocked service client.
+	 *
+	 * @var SessionVerifier
+	 */
+	private SessionVerifier $session_verifier;
+
+	/**
+	 * Mock decision handler.
+	 *
+	 * @var DecisionHandler&\PHPUnit\Framework\MockObject\MockObject
+	 */
+	private $decision_handler;
+
+	/**
+	 * Calls that reached the service client.
+	 *
+	 * @var int
+	 */
+	private int $verifications = 0;
+
+	/**
+	 * Decision the service returns.
+	 *
+	 * @var FraudDecision
+	 */
+	private FraudDecision $service_decision = FraudDecision::Allow;
+
+	/**
+	 * Session ID the service returns, or null to return the one it receives.
+	 *
+	 * @var string|null
+	 */
+	private ?string $response_session_id = null;
+
+	/**
+	 * Whether the service client throws.
+	 *
+	 * @var bool
+	 */
+	private bool $service_fails = false;
+
+	/**
+	 * Products created by the test.
+	 *
+	 * @var \WC_Product[]
+	 */
+	private array $products = array();
+
+	/**
+	 * Set up test fixtures.
+	 */
+	public function setUp(): void {
+		parent::setUp();
+
+		$api_client = $this->createMock( ApiClient::class );
+		$api_client->method( 'verify' )->willReturnCallback(
+			function ( string $session_id ): VerifyResult {
+				++$this->verifications;
+				if ( $this->service_fails ) {
+					throw new \RuntimeException( 'Service unavailable' );
+				}
+				return VerifyResult::create( $this->service_decision, $this->response_session_id ?? $session_id );
+			}
+		);
+
+		$this->decision_handler = $this->createMock( DecisionHandler::class );
+		$this->decision_handler->method( 'prepare_verification' )->willReturn(
+			array(
+				'context'      => array(),
+				'matched_rule' => null,
+			)
+		);
+		$this->decision_handler->method( 'apply_decision' )->willReturnCallback(
+			fn( VerifyResult $result ): FraudDecision => $result->decision
+		);
+
+		$this->session_verifier = new SessionVerifier();
+		$this->session_verifier->init(
+			$this->createMock( SessionDataCollector::class ),
+			$api_client,
+			$this->decision_handler,
+			$this->createMock( PaymentDataResolver::class ),
+			new SessionIdNormalizer()
+		);
+
+		$this->sut = new DuplicateCheckoutSubmissions();
+		$this->sut->init( new SessionIdNormalizer() );
+		$this->sut->register();
+
+		$this->add_product_to_cart();
+	}
+
+	/**
+	 * Tear down test fixtures.
+	 */
+	public function tearDown(): void {
+		remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
+		WC()->cart->empty_cart();
+		WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
+		foreach ( $this->products as $product ) {
+			$product->delete( true );
+		}
+
+		parent::tearDown();
+	}
+
+	/**
+	 * Decisions a checkout submission can get.
+	 *
+	 * @return array<string, array{FraudDecision}>
+	 */
+	public function decision_provider(): array {
+		return array(
+			'allow' => array( FraudDecision::Allow ),
+			'block' => array( FraudDecision::Block ),
+		);
+	}
+
+	/**
+	 * @testdox The same checkout submission arriving again gets the first decision without a new verification.
+	 * @dataProvider decision_provider
+	 *
+	 * @param FraudDecision $decision The decision of the first verification.
+	 */
+	public function test_repeated_submission_reuses_decision( FraudDecision $decision ): void {
+		$this->service_decision = $decision;
+
+		$first = $this->submit( 'session-1' );
+
+		$this->service_decision = FraudDecision::Allow === $decision ? FraudDecision::Block : FraudDecision::Allow;
+		$second                 = $this->submit( 'session-1' );
+
+		$this->assertSame( $decision, $first );
+		$this->assertSame( $decision, $second, 'The repeated submission should get the first decision' );
+		$this->assertSame( 1, $this->verifications, 'The repeated submission should not reach the service' );
+		$this->assertLogged( 'info', 'already verified for the same attempt' );
+	}
+
+	/**
+	 * @testdox A kept decision is reused once only.
+	 */
+	public function test_kept_decision_is_reused_once(): void {
+		$this->submit( 'session-1' );
+		$this->submit( 'session-1' );
+		$this->submit( 'session-1' );
+
+		$this->assertSame( 2, $this->verifications, 'The third submission should be verified' );
+	}
+
+	/**
+	 * @testdox The reused decision links the attempt's session ID to the WooCommerce session and the order.
+	 */
+	public function test_reused_decision_links_session_id(): void {
+		$order = \WC_Helper_Order::create_order();
+
+		$this->submit( 'session-1', 'blocks_checkout', 'cheque', $order->get_id() );
+		WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, 'earlier-session' );
+		$order->delete_meta_data( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY );
+		$order->save_meta_data();
+
+		$this->submit( 'session-1', 'blocks_checkout', 'cheque', $order->get_id() );
+
+		$this->assertSame( 1, $this->verifications );
+		$this->assertSame( 'session-1', WC()->session->get( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY ) );
+		$this->assertSame( 'session-1', wc_get_order( $order->get_id() )->get_meta( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY ) );
+	}
+
+	/**
+	 * @testdox A matching merchant rule still applies to the reused decision.
+	 */
+	public function test_merchant_rule_applies_to_reused_decision(): void {
+		$this->submit( 'session-1' );
+
+		$this->decision_handler
+			->expects( $this->once() )
+			->method( 'apply_rules_to_supplied_decision' )
+			->with( FraudDecision::Allow, 'session-1', $this->anything() )
+			->willReturn( FraudDecision::Block );
+
+		$this->assertSame( FraudDecision::Block, $this->submit( 'session-1' ) );
+	}
+
+	/**
+	 * Changes that make a submission a different attempt.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public function different_attempt_provider(): array {
+		return array(
+			'other source'     => array( 'source' ),
+			'other gateway'    => array( 'gateway' ),
+			'other cart items' => array( 'cart' ),
+			'other customer'   => array( 'customer' ),
+		);
+	}
+
+	/**
+	 * @testdox A submission of a different attempt is verified, and uses up the kept decision.
+	 * @dataProvider different_attempt_provider
+	 *
+	 * @param string $change What differs from the first submission.
+	 */
+	public function test_different_attempt_is_verified( string $change ): void {
+		$this->submit( 'session-1' );
+
+		$customer_property = new \ReflectionProperty( \WC_Session::class, '_customer_id' );
+		$original_customer = $customer_property->getValue( WC()->session );
+		// The service doesn't return a session ID that was already verified.
+		$this->response_session_id = 'new-session';
+
+		try {
+			if ( 'cart' === $change ) {
+				$this->add_product_to_cart();
+			} elseif ( 'customer' === $change ) {
+				$customer_property->setValue( WC()->session, 'another-customer' );
+			}
+
+			$this->submit(
+				'session-1',
+				'source' === $change ? 'blocks_checkout' : 'shortcode_checkout',
+				'gateway' === $change ? 'bacs' : 'cheque'
+			);
+		} finally {
+			$customer_property->setValue( WC()->session, $original_customer );
+		}
+
+		$this->assertSame( 2, $this->verifications, 'The different attempt should be verified' );
+
+		$this->submit( 'session-1', 'source' === $change ? 'blocks_checkout' : 'shortcode_checkout', 'gateway' === $change ? 'bacs' : 'cheque' );
+
+		$this->assertSame( 3, $this->verifications, 'The different attempt should use up the kept decision' );
+	}
+
+	/**
+	 * @testdox No decision is kept when the service returns another session ID than the browser sent.
+	 */
+	public function test_decision_not_kept_for_other_response_session_id(): void {
+		$this->response_session_id = 'session-2';
+
+		$this->submit( 'session-1' );
+		$this->submit( 'session-1' );
+
+		$this->assertSame( 2, $this->verifications );
+	}
+
+	/**
+	 * @testdox No decision is kept when the verification fails open.
+	 */
+	public function test_decision_not_kept_after_fail_open(): void {
+		$this->service_fails = true;
+		$this->submit( 'session-1' );
+		$this->service_fails = false;
+
+		$this->submit( 'session-1' );
+
+		$this->assertSame( 2, $this->verifications );
+	}
+
+	/**
+	 * @testdox A decision that an earlier callback supplied stands, and leaves the kept decision for the repeated submission.
+	 */
+	public function test_earlier_supplied_decision_stands(): void {
+		$this->submit( 'session-1' );
+		$earlier = new SuppliedDecision( FraudDecision::Block );
+
+		$result = $this->sut->supply_kept_decision( $earlier, 'shortcode_checkout', array( 'payment_method' => 'cheque' ), 'session-1' );
+
+		$this->assertSame( $earlier, $result );
+		$this->assertSame( FraudDecision::Allow, $this->submit( 'session-1' ) );
+		$this->assertSame( 1, $this->verifications );
+	}
+
+	/**
+	 * @testdox An unusable stored record is dropped and the submission is verified.
+	 */
+	public function test_unusable_record_is_verified(): void {
+		set_transient( 'wc_fraud_protection_checkout_decision_' . md5( 'session-1' ), array( 'decision' => 'maybe' ), MINUTE_IN_SECONDS );
+
+		$this->submit( 'session-1' );
+
+		$this->assertSame( 1, $this->verifications );
+	}
+
+	/**
+	 * Verify a checkout submission and keep its decision, as the checkout protectors do.
+	 *
+	 * @param string $session_id Session ID the browser sent.
+	 * @param string $source     Verification source.
+	 * @param string $gateway    Gateway ID.
+	 * @param int    $order_id   Order ID, or 0 before the order exists.
+	 * @return FraudDecision The decision.
+	 */
+	private function submit( string $session_id, string $source = 'shortcode_checkout', string $gateway = 'cheque', int $order_id = 0 ): FraudDecision {
+		$request_data = array( 'payment_method' => $gateway );
+		$decision     = $this->session_verifier->verify_session( $session_id, $source, $order_id, $request_data );
+		$this->sut->keep_decision( $source, $session_id, $this->session_verifier->last_verified_session_id(), $decision, $request_data );
+
+		return $decision;
+	}
+
+	/**
+	 * Add a new product to the cart.
+	 */
+	private function add_product_to_cart(): void {
+		$product          = \WC_Helper_Product::create_simple_product();
+		$this->products[] = $product;
+		WC()->cart->add_to_cart( $product->get_id() );
+	}
+}

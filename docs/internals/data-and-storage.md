@@ -131,6 +131,7 @@ The server and the script generate and accept the same `wfp_id` format. The valu
 | `wcfp_init_bail_notice_{md5}` | Limits each startup bail-out message to once a day |
 | `wc_fraud_protection_performance_counts` | Cached attempt counts for the settings page, for 5 minutes. Cleared when attempts are deleted, but not when they're pruned. |
 | `wc_fraud_protection_tracker_counts` | Cached counts for WooCommerce usage tracking, for 5 minutes. Cleared like the counts above. |
+| `wc_fraud_protection_checkout_decision_{md5}` | Decision of a block or classic checkout submission, keyed by the MD5 of the session ID that the browser sent, for 10 minutes. Written by `DuplicateCheckoutSubmissions` only when the service returned that same ID. Holds the source, the decision, a SHA-256 hash of the WooCommerce session's customer ID, the gateway ID and the hash of the cart items. The next submission that sends the ID deletes it, and reuses the decision only when it comes from the same checkout, customer, gateway and cart items. A transient, not WooCommerce session data, because WooCommerce saves the session at shutdown, after a duplicate request may already have started. |
 | Object cache group `wc_fraud_protection` | Active merchant rules |
 
 ## Scheduled actions

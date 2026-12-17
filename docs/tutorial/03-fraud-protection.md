@@ -166,7 +166,7 @@ The plugin's contract with the service is that each session ID belongs to one pa
 - use each ID for **exactly one** attempt: when an attempt takes several requests, such as a gateway's own request followed by the final form post, they all carry the same ID, and no later attempt reuses it;
 - start a fresh session after every attempt that used an ID, especially a failed one, where the shopper stays on the page and tries again.
 
-Getting this wrong is a common source of bugs. A script that resets too early sends an ID that no longer matches the shopper's data; one that forgets to reset would send the same ID with two attempts. As a safety net, `acquireSessionIdResult()` never hands out the same ID twice: when the SDK only has an ID that was already handed out, it starts a new session within the same deadline, or reports `reused`. A script whose next request must send the same ID again, to complete the same attempt, copies it over explicitly, as the Stripe and WooPayments scripts on Add payment method copy the form's ID into the setup-intent request. The server doesn't rely on that ID to reuse the earlier request's decision: it ties the two requests through a reference that the gateway's server created (see [Attempts that span several requests](#attempts-that-span-several-requests)). [Browser scripts](../internals/browser-scripts.md#handing-out-each-id-once) walks through each script's lifecycle.
+Getting this wrong is a common source of bugs. A script that resets too early sends an ID that no longer matches the shopper's data; one that forgets to reset would send the same ID with two attempts. As a safety net, `acquireSessionIdResult()` never hands out the same ID twice: when the SDK only has an ID that was already handed out, it starts a new session within the same deadline, or reports `reused`. A script whose next request must send the same ID again, to complete the same attempt, copies it over explicitly, as the Stripe and WooPayments scripts on Add payment method copy the form's ID into the setup-intent request. The server doesn't rely on that ID to reuse the gateway request's decision: it ties the two requests through a reference that the gateway's server created (see [Attempts that span several requests](#attempts-that-span-several-requests)). It does reuse a decision for a checkout submission that sends an already verified ID again, which can only be the same submission arriving twice (see [A checkout submission that arrives twice](#a-checkout-submission-that-arrives-twice)). [Browser scripts](../internals/browser-scripts.md#handing-out-each-id-once) walks through each script's lifecycle.
 
 ### When there's no session ID
 
@@ -325,6 +325,19 @@ The rules that keep this safe:
 A gateway whose server exchanges the reference for another one before the final submission, such as a setup token for a payment token, moves the kept decision to the new reference with `move_kept_decision()`.
 
 `GatewayRequestVerifier` is the public version of this mechanism for gateways: the [integration guide](../integration-guide.md#3-verify-the-request-and-reuse-its-decision) shows the flow. The compatibility layers for PayPal Payments, Stripe and WooPayments use it too, through internal registration methods, so a gateway's own reference reader, or its declaration of the matching feature, replaces theirs. Their references are the PayPal order, the payment token of a PayPal free trial, and the payment method of a Stripe or WooPayments setup intent, accepted only after reading the posted setup intent from the provider. [Compatibility layers](../internals/compatibility-layers.md) has the details.
+
+### A checkout submission that arrives twice
+
+Sometimes the same checkout submission reaches the server twice, for example when a gateway's script posts the checkout form a second time or a double click gets past the form. Both requests carry the same session ID. The service accepts each session ID for one verification only, so without help it would block the second request while the first one goes on to pay, and the shopper would see an error for an order that succeeded.
+
+The checkout scripts start a new session after every checkout request, so the next attempt never sends the same ID. A block or classic checkout submission that sends an ID already verified is therefore the same attempt again. `DuplicateCheckoutSubmissions` keeps the decision of each verified checkout submission and gives it to that repeat:
+
+- **It keeps only what the service scored.** The record is written after a completed verification, and only when the service returned the session ID that the browser sent. A fail-open or supplied decision isn't kept.
+- **It's bound to the attempt.** The repeat must come from the same checkout (block or classic), the same WooCommerce session, with the same gateway and cart items, within 10 minutes.
+- **It's used once.** The first later submission that sends the ID deletes the record, whether or not it matches, so an ID can skip the service once at most. A submission that doesn't match is verified.
+- **It's visible to a request already running.** The record is a transient, written as soon as the first verification ends. WooCommerce saves its session only when a request ends, which is too late for a repeat that started while the first request was still processing the payment. Two requests that verify at the same moment still both reach the service.
+
+Merchant rules still apply to the reused decision, as to any supplied decision. Pay for order handles a resent ID differently, because there a resent ID comes from a new attempt after a failed payment: `PayForOrderProtector` verifies it without a session, with the reason `reused`.
 
 ## Collecting context: the trackers
 

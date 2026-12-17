@@ -18,6 +18,8 @@ use Automattic\WooCommerce\FraudProtection\SessionIdNormalizer;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ApiClient;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\PaymentDataResolver;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\DuplicateCheckoutSubmissions;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionDataCollector;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionIdError;
 use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
@@ -76,7 +78,8 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		$this->sut->init(
 			$this->session_verifier,
 			$this->blocked_session_message,
-			$this->blackbox_script_handler
+			$this->blackbox_script_handler,
+			wc_get_container()->get( DuplicateCheckoutSubmissions::class )
 		);
 	}
 
@@ -183,7 +186,8 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		$this->sut->init(
 			$this->session_verifier,
 			$this->blocked_session_message,
-			$this->make_blackbox_script_handler()
+			$this->make_blackbox_script_handler(),
+			wc_get_container()->get( DuplicateCheckoutSubmissions::class )
 		);
 		$this->sut->register();
 
@@ -614,7 +618,7 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 			$this->createMock( PaymentDataResolver::class ),
 			new SessionIdNormalizer()
 		);
-		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler );
+		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler, wc_get_container()->get( DuplicateCheckoutSubmissions::class ) );
 
 		$product = \WC_Helper_Product::create_simple_product(
 			true,
@@ -1295,5 +1299,68 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	private function set_request_data( array $request_data ): void {
 		$property = new \ReflectionProperty( BlocksCheckoutProtector::class, 'request_data' );
 		$property->setValue( $this->sut, $request_data );
+	}
+
+	/**
+	 * @testdox The same Store API checkout submission arriving twice is verified once, and both are blocked.
+	 */
+	public function test_repeated_submission_is_verified_once(): void {
+		$product = \WC_Helper_Product::create_simple_product();
+		WC()->cart->add_to_cart( $product->get_id() );
+
+		$verifications = 0;
+		$api_client    = $this->createMock( ApiClient::class );
+		$api_client->method( 'verify' )->willReturnCallback(
+			function () use ( &$verifications ) {
+				++$verifications;
+				return VerifyResult::create( FraudDecision::Block, 'checkout-session' );
+			}
+		);
+
+		$decision_handler = $this->createMock( DecisionHandler::class );
+		$decision_handler->method( 'prepare_verification' )->willReturn(
+			array(
+				'context'      => array(),
+				'matched_rule' => null,
+			)
+		);
+		$decision_handler->method( 'apply_decision' )->willReturn( FraudDecision::Block );
+
+		$session_verifier = new SessionVerifier();
+		$session_verifier->init(
+			$this->createMock( SessionDataCollector::class ),
+			$api_client,
+			$decision_handler,
+			$this->createMock( PaymentDataResolver::class ),
+			new SessionIdNormalizer()
+		);
+		$duplicate_submissions = new DuplicateCheckoutSubmissions();
+		$duplicate_submissions->init( new SessionIdNormalizer() );
+		$duplicate_submissions->register();
+		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler, $duplicate_submissions );
+
+		$order    = \WC_Helper_Order::create_order();
+		$blocked  = 0;
+		$try_once = function () use ( $order, &$blocked ): void {
+			$this->sut->extract_request_data( $order, $this->create_mock_request( 'checkout-session', array( 'payment_method' => 'cheque' ) ) );
+			try {
+				$this->sut->verify_and_block( $order );
+			} catch ( RouteException $e ) {
+				++$blocked;
+			}
+		};
+
+		try {
+			$try_once();
+			$try_once();
+		} finally {
+			remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
+			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
+			WC()->cart->empty_cart();
+			$product->delete( true );
+		}
+
+		$this->assertSame( 1, $verifications, 'The repeated submission should not reach the service' );
+		$this->assertSame( 2, $blocked, 'Both submissions should be blocked' );
 	}
 }
