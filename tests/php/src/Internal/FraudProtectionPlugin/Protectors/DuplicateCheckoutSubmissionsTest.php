@@ -320,8 +320,7 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 	public function test_different_attempt_is_verified( string $change ): void {
 		$this->submit( 'session-1' );
 
-		$customer_property = new \ReflectionProperty( \WC_Session::class, '_customer_id' );
-		$original_customer = $customer_property->getValue( WC()->session );
+		$original_session = WC()->session;
 		// The service doesn't return a session ID that was already verified.
 		$this->response_session_id = 'new-session';
 
@@ -329,7 +328,9 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 			if ( 'cart' === $change ) {
 				$this->add_product_to_cart();
 			} elseif ( 'customer' === $change ) {
-				$customer_property->setValue( WC()->session, 'another-customer' );
+				// A new session without a cookie gets a new guest customer ID.
+				WC()->session = new \WC_Session_Handler();
+				WC()->session->init_session_cookie();
 			}
 
 			$this->submit(
@@ -340,21 +341,19 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 				'details' === $change ? 'other@example.com' : 'shopper@example.com'
 			);
 		} finally {
-			$customer_property->setValue( WC()->session, $original_customer );
+			WC()->session = $original_session;
 		}
 
 		$this->assertSame( 2, $this->verifications, 'The different attempt should be verified' );
 		$this->assertLogged( 'info', 'Kept checkout decision not reused', array( 'reason' => $change ) );
+		$this->assertFalse( get_transient( 'wc_fraud_protection_checkout_decision_' . md5( 'session-1' ) ), 'The different attempt should use up the kept decision' );
 
-		$this->submit(
-			'session-1',
-			'source' === $change ? 'blocks_checkout' : 'shortcode_checkout',
-			'gateway' === $change ? 'bacs' : 'cheque',
-			0,
-			'details' === $change ? 'other@example.com' : 'shopper@example.com'
-		);
+		if ( 'cart' === $change ) {
+			WC()->cart->remove_cart_item( (string) array_key_last( WC()->cart->get_cart() ) );
+		}
+		$this->submit( 'session-1' );
 
-		$this->assertSame( 3, $this->verifications, 'The different attempt should use up the kept decision' );
+		$this->assertSame( 3, $this->verifications, 'A repeat of the first attempt should be verified once the kept decision is used up' );
 	}
 
 	/**
