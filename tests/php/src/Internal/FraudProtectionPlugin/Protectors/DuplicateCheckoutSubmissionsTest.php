@@ -379,6 +379,26 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A failure to keep the decision is forwarded to the platform log, and the decision stands.
+	 */
+	public function test_keep_failure_is_forwarded(): void {
+		$transient_name = 'wc_fraud_protection_checkout_decision_' . md5( 'session-1' );
+		$fail           = function (): void {
+			throw new \RuntimeException( 'Storage unavailable' );
+		};
+		add_filter( "pre_set_transient_{$transient_name}", $fail );
+
+		try {
+			$decision = $this->submit( 'session-1' );
+		} finally {
+			remove_filter( "pre_set_transient_{$transient_name}", $fail );
+		}
+
+		$this->assertSame( FraudDecision::Allow, $decision );
+		$this->assertLogged( 'warning', 'Keeping a checkout decision for a repeated submission failed', null, true );
+	}
+
+	/**
 	 * @testdox No decision is kept when the verification fails open.
 	 */
 	public function test_decision_not_kept_after_fail_open(): void {

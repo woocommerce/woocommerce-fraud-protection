@@ -151,7 +151,8 @@ class DuplicateCheckoutSubmissions {
 					'session_id'        => $verified_session_id,
 					'exception_class'   => $e::class,
 					'exception_message' => $e->getMessage(),
-				)
+				),
+				true
 			);
 		}
 	}
