@@ -36,9 +36,12 @@ defined( 'ABSPATH' ) || exit;
  * is still processing the payment would not see it. Requests that verify at the same moment
  * still both reach the service.
  *
- * Each decision is used up by the first later submission that sends its session ID, whether
- * or not that submission matches, and expires after RECORD_TTL. So a session ID that the
- * browser sent can skip the service once at most.
+ * Each decision is used up by the first later submission that this class answers for its
+ * session ID, whether or not that submission matches, and expires after RECORD_TTL. So a
+ * session ID that the browser sent can skip the service through this class once at most. A
+ * submission that another callback already supplied a decision to, such as a gateway request's
+ * kept decision, leaves the record in place: it didn't use the kept decision, and the record
+ * stays bound to its session ID and attempt.
  */
 class DuplicateCheckoutSubmissions {
 
@@ -163,6 +166,7 @@ class DuplicateCheckoutSubmissions {
 	 * @return mixed The kept decision, or the incoming value to verify normally.
 	 */
 	public function supply_kept_decision( $supplied_decision, $source, $request_data, $session_id ) {
+		// An earlier callback's decision stands and leaves the record for a later repeat; see the class docblock.
 		if ( false !== $supplied_decision || ! is_string( $source ) || ! is_array( $request_data ) || ! is_string( $session_id ) || '' === $session_id ) {
 			return $supplied_decision;
 		}

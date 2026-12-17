@@ -334,7 +334,7 @@ The checkout scripts start a new session after every checkout request, so the ne
 
 - **It keeps only what the service scored.** The record is written after a completed verification, and only when the service returned the session ID that the browser sent. A fail-open or supplied decision isn't kept.
 - **It's bound to the attempt.** The repeat must come from the same checkout (block or classic), the same WooCommerce session, with the same gateway and cart items, within 10 minutes.
-- **It's used once.** The first later submission that sends the ID deletes the record, whether or not it matches, so an ID can skip the service once at most. A submission that doesn't match is verified.
+- **It's used once.** The first later submission that sends the ID deletes the record, whether or not it matches, so an ID can skip the service this way once at most. A submission that doesn't match is verified. Of two repeats that arrive together, only the one whose delete removes the record reuses it. A submission that a gateway's kept decision already answered leaves the record in place.
 - **It's visible to a request already running.** The record is a transient, written as soon as the first verification ends. WooCommerce saves its session only when a request ends, which is too late for a repeat that started while the first request was still processing the payment. Two requests that verify at the same moment still both reach the service.
 
 Merchant rules still apply to the reused decision, as to any supplied decision. Pay for order handles a resent ID differently, because there a resent ID comes from a new attempt after a failed payment: `PayForOrderProtector` verifies it without a session, with the reason `reused`.
