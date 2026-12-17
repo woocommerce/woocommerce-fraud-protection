@@ -162,8 +162,11 @@ class DuplicateCheckoutSubmissions {
 				return $supplied_decision;
 			}
 
-			// One use only, even by a submission that doesn't match.
-			delete_transient( $transient_name );
+			// One use only, even by a submission that doesn't match. Deleting the record claims it:
+			// when a request that read it at the same time deleted it first, this one is verified.
+			if ( ! delete_transient( $transient_name ) ) {
+				return $supplied_decision;
+			}
 
 			$record   = self::validate_record( $stored );
 			$customer = self::get_customer_hash();

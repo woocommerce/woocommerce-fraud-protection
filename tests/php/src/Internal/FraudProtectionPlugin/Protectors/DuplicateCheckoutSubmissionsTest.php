@@ -184,6 +184,27 @@ class DuplicateCheckoutSubmissionsTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox A kept decision that another request claimed after this one read it is not reused.
+	 */
+	public function test_kept_decision_claimed_by_another_request_is_not_reused(): void {
+		$transient_name = 'wc_fraud_protection_checkout_decision_' . md5( 'session-1' );
+		$this->submit( 'session-1' );
+		$record = get_transient( $transient_name );
+		// The other request deletes the record after this one read it.
+		delete_transient( $transient_name );
+		$read_before_claim = fn() => $record;
+		add_filter( "pre_transient_{$transient_name}", $read_before_claim );
+
+		try {
+			$this->submit( 'session-1' );
+		} finally {
+			remove_filter( "pre_transient_{$transient_name}", $read_before_claim );
+		}
+
+		$this->assertSame( 2, $this->verifications, 'The submission should be verified' );
+	}
+
+	/**
 	 * @testdox The reused decision links the attempt's session ID to the WooCommerce session and the order.
 	 */
 	public function test_reused_decision_links_session_id(): void {
