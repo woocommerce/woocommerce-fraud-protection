@@ -172,7 +172,7 @@ The next submission paid with your gateway that carries the reference, with the 
 
 ### Payment data
 
-Fraud Protection knows which gateway takes each payment, but not the details of the payment method the shopper uses. Those details are in your gateway's fields or at your payment provider: the payment method type, such as card or bank debit, the card brand, last four digits and expiry date, the wallet, and the results of the CVC and address checks. Only a saved payment method's WooCommerce token holds some of them. A resolver provides these details for each payment made with your gateway, together with whether the payment runs in live or test mode and which merchant account receives it. The [`PaymentInstrumentData`](api-reference.md#paymentinstrumentdata) reference lists every detail you can provide.
+Fraud Protection knows which gateway takes each payment, but not the details of the payment method the shopper uses. Those details are in your gateway's fields or at your payment provider: the payment method type, such as card or bank debit, the card brand, last four digits and expiry date, the wallet, and the results of the CVC and address checks. Only a saved payment method's WooCommerce token holds some of them. A resolver provides these details for each payment made with your gateway, together with whether the payment runs in live or test mode and which merchant account receives it. Take the mode from your gateway's configuration, never from the request: automatic blocking doesn't apply to payments in test mode. The [`PaymentInstrumentData`](api-reference.md#paymentinstrumentdata) reference lists every detail you can provide.
 
 **Declare:** `fraud_protection_payment_data` in the gateway's `$supports`.
 

@@ -72,6 +72,15 @@ Automatic protection decides whether the service's block decisions are enforced.
 
 With automatic protection off, an automated block is still recorded with `decision = block` and `final_status = allowed`, so the merchant can see what it would have stopped.
 
+### Test mode exemption
+
+Automatic blocking doesn't apply to payments made in test mode, so automated checkout tests on a store in test mode aren't blocked. There is no setting for it.
+
+- `DecisionHandler` applies the exemption after the automatic-protection setting: a block isn't enforced when the attempt's resolved payment data has `transaction_mode` `test`. The mode comes from the gateway's configuration on the server, through its compatibility layer or its own payment data resolver (see [Compatibility layers](compatibility-layers.md)). `unknown`, `live` and missing payment data keep the attempt protected.
+- The [`woocommerce_fraud_protection_block_test_mode_payments`](../api-reference.md#woocommerce_fraud_protection_block_test_mode_payments) filter keeps automatic blocking for test mode payments when it returns `true`, for example to test automatic blocking with a gateway in test mode. A callback that throws or returns a value that isn't a boolean is logged, forwarded to the platform log, and leaves the payment unblocked.
+- Merchant block rules are enforced either way, and the exemption has no effect while automatic protection is off.
+- An exempted block is recorded with `final_status = allowed` and the `test_mode` trigger, which the Payment activity list shows as **Allowed, test mode**. As for any row, `decision` keeps the decision the service returned, which is a synthetic `allow` when the verification failed open and the block came from the `woocommerce_fraud_protection_automated_decision` filter.
+
 ## Merchant rules
 
 A rule has an action (`allow` or `block`), a status, a position, and one condition: the shopper's email or IP address equals a value.
@@ -158,7 +167,7 @@ The [AGENTS.md logging section](../../AGENTS.md#hooks-logging-and-errors) has th
 
 `SettingsTelemetry`:
 
-- adds the plugin's settings state, 30-day attempt outcome counts and rule counts to WooCommerce's usage tracking (`woocommerce_tracker_data`);
+- adds the plugin's settings state, 30-day attempt outcome counts and rule counts to WooCommerce's usage tracking (`woocommerce_tracker_data`). The counts include `test_mode_allows_30d`, the attempts allowed because the payment was made in test mode;
 - records its own Tracks events, `fraud_protection_automatic_protection_changed` and `fraud_protection_rule_changed`. The automatic protection event's `channel` is `settings`, `cli` or `auto_enroll`. The rule event's `source` is `rules`, `checkout_attempts` or `api` for changes made through the REST routes, and `cli` for WP-CLI;
 - adds a view-source property to the settings page's Tracks events.
 

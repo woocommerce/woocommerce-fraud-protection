@@ -3,7 +3,8 @@ export type Outcome =
 	| 'allowed_by_rules'
 	| 'blocked_by_rules'
 	| 'blocked_automatically'
-	| 'flagged_by_fraud_prevention';
+	| 'flagged_by_fraud_prevention'
+	| 'allowed_in_test_mode';
 
 export type FinalStatus = 'allowed' | 'blocked';
 

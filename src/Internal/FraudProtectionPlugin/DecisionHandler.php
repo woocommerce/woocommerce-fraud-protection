@@ -8,8 +8,10 @@ declare( strict_types=1 );
 namespace Automattic\WooCommerce\Internal\FraudProtectionPlugin;
 
 use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
+use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMode;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Rules\RuleEvaluator;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\Rule;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\SessionTrigger;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSource;
@@ -24,7 +26,7 @@ defined( 'ABSPATH' ) || exit;
  * This class is responsible for:
  * - Evaluating the merchant ruleset against the session
  * - Validating decisions and applying extension override filters for whitelisting
- * - Applying the automatic-protection setting
+ * - Applying the automatic-protection setting and the test mode exemption
  * - Recording actionable verdicts into the sessions log via SessionEventRecorder
  *
  * Stateless by design: the returned decision applies only to the current
@@ -137,7 +139,10 @@ class DecisionHandler {
 	 * 2. Coerce non-actionable decisions to Allow
 	 * 3. Apply the `woocommerce_fraud_protection_automated_decision` filter for overrides
 	 * 4. Validate the filtered decision (third-party filters may return invalid values)
-	 * 5. Apply the automatic-protection setting
+	 * 5. Apply the automatic-protection setting, then the test mode exemption:
+	 *    a block is not enforced while automatic protection is disabled, or when
+	 *    the resolved payment data reports the gateway's test mode, unless the
+	 *    `woocommerce_fraud_protection_block_test_mode_payments` filter returns true
 	 * 6. Record the received decision into the sessions log (fail-open)
 	 *
 	 * @param VerifyResult         $result       The verify result from the API.
@@ -185,6 +190,11 @@ class DecisionHandler {
 			 * The decision is passed and expected back as a {@see FraudDecision}
 			 * (`FraudDecision::Allow` or `FraudDecision::Block`). Any other value is
 			 * rejected and the original decision is used.
+			 *
+			 * A Block returned here is not enforced while automatic protection is
+			 * disabled, nor for a payment that its gateway reports in test mode
+			 * unless the `woocommerce_fraud_protection_block_test_mode_payments`
+			 * filter returns true.
 			 *
 			 * The session data includes a `verify_result` key with details of the
 			 * verify response: `risk_score` (float|null) and `payment_method`
@@ -280,9 +290,20 @@ class DecisionHandler {
 			$decision = FraudDecision::Allow;
 		}
 
+		$trigger = null;
+		if ( FraudDecision::Block === $decision && $this->is_exempt_test_mode_payment( $session_data, $hook_session_data, $log_context ) ) {
+			FraudProtectionController::log(
+				'info',
+				'The payment was made in test mode, which automatic blocking skips: suppressing the "block" decision and allowing the session.',
+				$log_context
+			);
+			$decision = FraudDecision::Allow;
+			$trigger  = SessionTrigger::TestMode;
+		}
+
 		// Record the received decision (not the enforcement outcome), so suppressed
 		// blocks and challenges are recorded faithfully. The recorder is fail-open.
-		$this->event_recorder->record_decision( $result, $decision, $session_data );
+		$this->event_recorder->record_decision( $result, $decision, $session_data, null, $trigger );
 
 		return $decision;
 	}
@@ -394,6 +415,89 @@ class DecisionHandler {
 		}
 
 		return $matched_rule->action;
+	}
+
+	/**
+	 * Check whether the attempt is a test mode payment that automatic blocking skips.
+	 *
+	 * Only a transaction mode that the resolved payment data reports as test counts:
+	 * an unknown mode, or session data without resolved payment data, keeps the
+	 * attempt protected. The mode comes from the gateway's configuration on this
+	 * server, through its compatibility layer or its own payment data resolver,
+	 * never from the request. The
+	 * `woocommerce_fraud_protection_block_test_mode_payments` filter can keep
+	 * automatic blocking for test mode payments; a callback that throws or returns
+	 * a value other than a boolean leaves the payment exempt.
+	 *
+	 * @param array<string, mixed>                           $session_data      The collected session data.
+	 * @param array<string, mixed>                           $hook_session_data The session data the public hooks receive.
+	 * @param array{identity_id: mixed, event_source: mixed} $log_context       The log context of the verification.
+	 * @return bool
+	 */
+	private function is_exempt_test_mode_payment( array $session_data, array $hook_session_data, array $log_context ): bool {
+		$payment = $session_data['payment'] ?? null;
+		if ( ! is_array( $payment ) || PaymentMode::Test->value !== ( $payment['transaction_mode'] ?? null ) ) {
+			return false;
+		}
+
+		try {
+			/**
+			 * Filters whether automatic blocking applies to payments made in test mode.
+			 *
+			 * By default, a payment that its gateway reports in test mode is not
+			 * blocked automatically, so automated checkout tests can run while the
+			 * gateway is in test mode. The attempt is still recorded, and shows as
+			 * allowed in test mode in the payment activity list. Return true to block
+			 * flagged test mode payments as if they were live, for example to test
+			 * automatic blocking itself. Block rules apply in test mode either way.
+			 *
+			 * The filter runs only for a payment in test mode that automatic blocking
+			 * would otherwise block. A value other than a boolean is ignored.
+			 *
+			 * @since 0.4.1
+			 *
+			 * @param bool                 $block        Whether to block the payment. Default false.
+			 * @param array<string, mixed> $session_data The session data that was analyzed, including the same `verify_result` details the `woocommerce_fraud_protection_automated_decision` filter receives.
+			 */
+			$block = apply_filters( 'woocommerce_fraud_protection_block_test_mode_payments', false, $hook_session_data );
+		} catch ( \Throwable $e ) {
+			FraudProtectionController::log(
+				'warning',
+				'Filter `woocommerce_fraud_protection_block_test_mode_payments` threw. Not blocking the test mode payment.',
+				array_merge(
+					$log_context,
+					array(
+						'filter'            => 'woocommerce_fraud_protection_block_test_mode_payments',
+						'exception_class'   => $e::class,
+						'exception_message' => $e->getMessage(),
+						'exception_file'    => $e->getFile(),
+						'exception_line'    => $e->getLine(),
+					)
+				),
+				true
+			);
+
+			return true;
+		}
+
+		if ( ! is_bool( $block ) ) {
+			FraudProtectionController::log(
+				'warning',
+				'Filter `woocommerce_fraud_protection_block_test_mode_payments` returned a value that is not a boolean. Not blocking the test mode payment.',
+				array_merge(
+					$log_context,
+					array(
+						'filter'        => 'woocommerce_fraud_protection_block_test_mode_payments',
+						'argument_type' => gettype( $block ),
+					)
+				),
+				true
+			);
+
+			return true;
+		}
+
+		return ! $block;
 	}
 
 	/**

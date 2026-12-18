@@ -39,6 +39,13 @@ class PayPalPaymentDataCompat {
 	private const MAIN_GATEWAY_ID = 'ppcp-gateway';
 
 	/**
+	 * Namespace of the PayPal Payments plugin's code, its gateways included.
+	 *
+	 * @var string
+	 */
+	private const PLUGIN_NAMESPACE = 'WooCommerce\PayPalCommerce';
+
+	/**
 	 * Gateway payment data service.
 	 *
 	 * @var GatewayPaymentData
@@ -97,7 +104,7 @@ class PayPalPaymentDataCompat {
 	 * @return PaymentMethodData Resolved data.
 	 */
 	public function resolve( array $checkout_payment_fields, PaymentMethodData $resolved ): PaymentMethodData {
-		$transaction_mode    = $this->resolve_transaction_mode();
+		$transaction_mode    = $this->resolve_transaction_mode( $resolved->get_gateway() );
 		$merchant_identifier = $this->resolve_merchant_identifier();
 		$token               = $this->resolve_saved_token( $resolved->get_gateway(), $checkout_payment_fields );
 		$existing_wallet     = $resolved->get_instrument_wallet();
@@ -233,12 +240,16 @@ class PayPalPaymentDataCompat {
 	 * Uses the PayPal Payments ConnectionState API when available, which is the
 	 * same method PayPal uses internally to select API endpoints (sandbox vs
 	 * production). Falls back to PaymentMode::Unknown when the gateway is unavailable
-	 * or the merchant is not connected.
+	 * or the merchant is not connected. That mode is the PayPal Payments plugin's
+	 * global one, so it's reported only for the plugin's own gateways: another
+	 * plugin's gateway can also have a `ppcp-*` ID, and the mode must not lift
+	 * automatic blocking for its payments.
 	 *
-	 * @return PaymentMode The transaction mode (Unknown if the gateway is unavailable).
+	 * @param string $gateway_id The attempt's gateway ID.
+	 * @return PaymentMode The transaction mode (Unknown if the gateway is unavailable or not PayPal Payments' own).
 	 */
-	private function resolve_transaction_mode(): PaymentMode {
-		if ( ! class_exists( '\WooCommerce\PayPalCommerce\PPCP' ) ) {
+	private function resolve_transaction_mode( string $gateway_id ): PaymentMode {
+		if ( ! class_exists( '\WooCommerce\PayPalCommerce\PPCP' ) || ! RegisteredGateway::is_in_namespace( $gateway_id, self::PLUGIN_NAMESPACE ) ) {
 			return PaymentMode::Unknown;
 		}
 

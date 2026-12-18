@@ -228,6 +228,39 @@ class SessionsRestControllerTest extends \WC_REST_Unit_Test_Case {
 	}
 
 	/**
+	 * @testdox The list reports and filters blocks not enforced in test mode apart from flagged attempts.
+	 */
+	public function test_list_reports_and_filters_test_mode_allows(): void {
+		$this->record(
+			array(
+				'session_id'   => 'flagged',
+				'trigger_type' => 'blackbox',
+				'final_status' => 'allowed',
+				'decision'     => 'block',
+				'email'        => 'flagged@example.com',
+			)
+		);
+		$this->record(
+			array(
+				'session_id'   => 'test-mode',
+				'trigger_type' => 'test_mode',
+				'final_status' => 'allowed',
+				'decision'     => 'block',
+				'email'        => 'tester@example.com',
+			)
+		);
+
+		$by_outcome = new \WP_REST_Request( 'GET', self::LIST_ROUTE );
+		$by_outcome->set_param( 'outcome', array( 'allowed_in_test_mode' ) );
+		$response = $this->server->dispatch( $by_outcome );
+
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame( array( 'tester@example.com' ), array_column( $response->get_data(), 'email' ) );
+		$this->assertSame( 'allowed_in_test_mode', $response->get_data()[0]['outcome'] );
+		$this->assertSame( 'allowed', $response->get_data()[0]['final_status'] );
+	}
+
+	/**
 	 * Create the two demo rules and three attempts (two ruled, one clean).
 	 */
 	private function seed_rule_filter_data(): void {

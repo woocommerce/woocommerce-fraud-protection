@@ -10,6 +10,8 @@ namespace Automattic\WooCommerce\Tests\Internal\FraudProtectionPlugin\Sessions;
 use Automattic\WooCommerce\FraudProtection\SessionVerifier;
 use Automattic\WooCommerce\FraudProtection\SessionIdNormalizer;
 use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
+use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMethodData;
+use Automattic\WooCommerce\FraudProtection\Schemas\PaymentMode;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ApiClient;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Database\SchemaManager;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
@@ -59,7 +61,9 @@ class SessionRecordingIntegrationTest extends FraudProtectionUnitTestCase {
 		$wpdb->query( 'DROP TABLE IF EXISTS ' . $schema_manager->get_rules_table_name() );
 		delete_option( SchemaManager::DB_VERSION_OPTION );
 		wc_get_container()->get( AutomaticProtectionSetting::class )->reset();
+		remove_all_filters( 'woocommerce_fraud_protection_block_test_mode_payments' );
 		remove_all_filters( 'woocommerce_fraud_protection_automated_decision' );
+		remove_all_filters( 'woocommerce_fraud_protection_resolved_payment_data' );
 
 		if ( function_exists( 'WC' ) && WC()->session instanceof \WC_Session ) {
 			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
@@ -194,6 +198,87 @@ class SessionRecordingIntegrationTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( 'blackbox', $row['trigger_type'] );
 		$this->assertSame( 'blocks_checkout', $row['source'] );
 		$this->assertSame( 0.87, (float) $row['risk_score'] );
+	}
+
+	/**
+	 * @testdox Only a payment that its gateway reports in test mode is exempted from a block, unless the block_test_mode_payments filter keeps blocking.
+	 * @dataProvider transaction_mode_provider
+	 *
+	 * @param PaymentMode   $mode              The transaction mode the gateway reports.
+	 * @param bool          $block_test_mode   What the block_test_mode_payments filter returns.
+	 * @param FraudDecision $expected_decision The expected decision.
+	 * @param string        $expected_status   The expected recorded final status.
+	 * @param string        $expected_trigger  The expected recorded trigger.
+	 */
+	public function test_test_mode_payment_exemption_is_applied_and_recorded( PaymentMode $mode, bool $block_test_mode, FraudDecision $expected_decision, string $expected_status, string $expected_trigger ): void {
+		wc_get_container()->get( AutomaticProtectionSetting::class )->set_enabled( true );
+		add_filter( 'woocommerce_fraud_protection_block_test_mode_payments', fn() => $block_test_mode );
+		add_filter(
+			'woocommerce_fraud_protection_resolved_payment_data',
+			fn( PaymentMethodData $resolved ) => $resolved->with_transaction_mode( $mode )
+		);
+		$verifier = $this->a_session_verifier_receiving(
+			array(
+				'session_id' => 'integration-test-mode-session',
+				'decision'   => 'block',
+			)
+		);
+
+		$decision = $verifier->verify_session( 'integration-test-mode-session', 'blocks_checkout', 0, array( 'payment_method' => 'my_gateway' ) );
+
+		$this->assertSame( $expected_decision, $decision );
+		$row = $this->latest_row_for( 'integration-test-mode-session' );
+		$this->assertNotNull( $row );
+		$this->assertSame( 'block', $row['decision'] );
+		$this->assertSame( $expected_status, $row['final_status'] );
+		$this->assertSame( $expected_trigger, $row['trigger_type'] );
+	}
+
+	/**
+	 * Transaction modes and filter values with their expected outcome.
+	 *
+	 * @return array<string, array{PaymentMode, bool, FraudDecision, string, string}>
+	 */
+	public function transaction_mode_provider(): array {
+		return array(
+			'test mode'                => array( PaymentMode::Test, false, FraudDecision::Allow, 'allowed', 'test_mode' ),
+			'test mode, filter blocks' => array( PaymentMode::Test, true, FraudDecision::Block, 'blocked', 'blackbox' ),
+			'live mode'                => array( PaymentMode::Live, false, FraudDecision::Block, 'blocked', 'blackbox' ),
+			'unknown mode'             => array( PaymentMode::Unknown, false, FraudDecision::Block, 'blocked', 'blackbox' ),
+		);
+	}
+
+	/**
+	 * @testdox A test mode claim in the request doesn't exempt a payment that no gateway reports in test mode.
+	 */
+	public function test_request_test_mode_claim_does_not_exempt_a_block(): void {
+		wc_get_container()->get( AutomaticProtectionSetting::class )->set_enabled( true );
+		$verifier = $this->a_session_verifier_receiving(
+			array(
+				'session_id' => 'integration-test-mode-claim-session',
+				'decision'   => 'block',
+			)
+		);
+
+		$decision = $verifier->verify_session(
+			'integration-test-mode-claim-session',
+			'blocks_checkout',
+			0,
+			array(
+				'payment_method' => 'my_gateway',
+				'payment_data'   => array(
+					'transaction_mode' => 'test',
+					'test_mode'        => 'yes',
+					'testmode'         => '1',
+				),
+			)
+		);
+
+		$this->assertSame( FraudDecision::Block, $decision, 'Request data must not be trusted to claim test mode' );
+		$row = $this->latest_row_for( 'integration-test-mode-claim-session' );
+		$this->assertNotNull( $row );
+		$this->assertSame( 'blocked', $row['final_status'] );
+		$this->assertSame( 'blackbox', $row['trigger_type'] );
 	}
 
 	/**

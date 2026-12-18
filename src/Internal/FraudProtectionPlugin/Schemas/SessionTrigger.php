@@ -42,4 +42,10 @@ enum SessionTrigger: string {
 	 * recorded Blackbox decision.
 	 */
 	case BlockRule = 'block_rule';
+
+	/**
+	 * A block decision was not enforced because the payment was made in the
+	 * gateway's test mode, which automatic blocking skips.
+	 */
+	case TestMode = 'test_mode';
 }
