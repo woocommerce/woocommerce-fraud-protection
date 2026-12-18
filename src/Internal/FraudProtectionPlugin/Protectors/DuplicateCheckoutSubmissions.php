@@ -30,7 +30,9 @@ defined( 'ABSPATH' ) || exit;
  * session ID that the browser sent. The next submission of the same checkout that sends that
  * ID, from the same WooCommerce session, with the same gateway, cart items, and billing and
  * shipping details, gets the kept decision instead of a new verification. A matching merchant
- * rule still applies to it.
+ * rule still applies to it. A Store API request that pays an existing order is a new attempt
+ * for that order: BlocksCheckoutProtector discards the decision kept for its session ID and
+ * keeps none for it.
  *
  * The record is a transient rather than WooCommerce session data, because WooCommerce saves
  * the session only when the request ends: a second request that arrives while the first one
@@ -158,6 +160,33 @@ class DuplicateCheckoutSubmissions {
 				array(
 					'event_source'      => $source,
 					'session_id'        => $verified_session_id,
+					'exception_class'   => $e::class,
+					'exception_message' => $e->getMessage(),
+				),
+				true
+			);
+		}
+	}
+
+	/**
+	 * Discard the decision kept for a session ID, so a submission that must not reuse it is verified.
+	 *
+	 * Like a submission that doesn't match, it uses the kept decision up.
+	 *
+	 * @param mixed $submitted_session_id The session ID the browser sent.
+	 * @return void
+	 */
+	public function discard_kept_decision( mixed $submitted_session_id ): void {
+		try {
+			$session_id = $this->session_id_normalizer->normalize( $submitted_session_id );
+			if ( '' !== $session_id ) {
+				delete_transient( self::get_transient_name( $session_id ) );
+			}
+		} catch ( \Throwable $e ) {
+			FraudProtectionController::log(
+				'warning',
+				'Discarding a kept checkout decision failed',
+				array(
 					'exception_class'   => $e::class,
 					'exception_message' => $e->getMessage(),
 				),

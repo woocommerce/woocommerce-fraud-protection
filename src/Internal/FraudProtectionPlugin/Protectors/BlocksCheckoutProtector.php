@@ -71,6 +71,16 @@ class BlocksCheckoutProtector {
 	private array $request_data = array();
 
 	/**
+	 * Whether the current request pays an existing order, through the Store API's
+	 * `checkout/{id}` route, rather than checking out the cart.
+	 *
+	 * Set in extract_request_data() with the request data.
+	 *
+	 * @var bool
+	 */
+	private bool $pays_existing_order = false;
+
+	/**
 	 * Blackbox script handler, asked for the shared scripts at enqueue time.
 	 *
 	 * @var BlackboxScriptHandler
@@ -150,6 +160,9 @@ class BlocksCheckoutProtector {
 			'extensions'        => $request->get_param( 'extensions' ),
 		);
 
+		// Only the route that pays an existing order has the order ID in its path.
+		$this->pays_existing_order = isset( $request->get_url_params()['id'] );
+
 		$session_id_error = self::get_submitted_session_id_error( $this->request_data['extensions'] );
 		if ( null !== $session_id_error ) {
 			$this->request_data[ SessionIdError::FIELD ] = $session_id_error;
@@ -173,6 +186,9 @@ class BlocksCheckoutProtector {
 	 * The cart answers for those already, so an order is skipped only when the cart
 	 * needs no payment either.
 	 *
+	 * The decision of a cart checkout is kept for the same submission arriving again. A request
+	 * that pays an existing order neither reuses nor keeps one (see DuplicateCheckoutSubmissions).
+	 *
 	 * Fail-open: If session_id is empty, verify is still called (Blackbox/server
 	 * decides). SessionVerifier handles all internal errors and returns ALLOW.
 	 *
@@ -192,14 +208,23 @@ class BlocksCheckoutProtector {
 		}
 
 		$session_id = $this->get_submitted_session_id();
-		$decision   = $this->session_verifier->verify_session(
+
+		// Paying an existing order is a new attempt for that order: it neither reuses
+		// nor keeps the decision of a checkout submission.
+		if ( $this->pays_existing_order ) {
+			$this->duplicate_submissions->discard_kept_decision( $session_id );
+		}
+
+		$decision = $this->session_verifier->verify_session(
 			$session_id,
 			self::SOURCE,
 			$order->get_id(),
 			$this->request_data
 		);
 
-		$this->duplicate_submissions->keep_decision( self::SOURCE, $session_id, $decision, $this->request_data );
+		if ( ! $this->pays_existing_order ) {
+			$this->duplicate_submissions->keep_decision( self::SOURCE, $session_id, $decision, $this->request_data );
+		}
 
 		if ( FraudDecision::Block === $decision ) {
 			throw new RouteException(
