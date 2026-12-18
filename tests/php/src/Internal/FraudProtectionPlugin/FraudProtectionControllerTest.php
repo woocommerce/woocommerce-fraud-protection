@@ -13,6 +13,7 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\PayPalScriptCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\WcposCompat;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\FraudProtectionController;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\DuplicateCheckoutSubmissions;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionIdentityManager;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Notes\AutomaticProtectionEarlyAccessNote;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Notes\AutomaticProtectionEnabledNote;
@@ -263,6 +264,19 @@ class FraudProtectionControllerTest extends FraudProtectionUnitTestCase {
 		$this->sut->handle_init();
 
 		$this->assertNotFalse( has_filter( 'woocommerce_set_cookie_options', array( wc_get_container()->get( SessionIdentityManager::class ), 'add_identity_cookie_same_site' ) ) );
+	}
+
+	/**
+	 * @testdox handle_init() registers the kept checkout decisions at priority 20, after the gateway services' reused decisions.
+	 */
+	public function test_handle_init_registers_kept_checkout_decisions_after_gateway_decisions(): void {
+		$this->remove_rest_controller_registrations();
+		$callback = array( wc_get_container()->get( DuplicateCheckoutSubmissions::class ), 'supply_kept_decision' );
+		remove_filter( 'woocommerce_fraud_protection_skip_session_verify', $callback, 20 );
+
+		$this->sut->handle_init();
+
+		$this->assertSame( 20, has_filter( 'woocommerce_fraud_protection_skip_session_verify', $callback ) );
 	}
 
 	/**

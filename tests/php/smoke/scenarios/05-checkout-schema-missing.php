@@ -52,7 +52,7 @@ $script_handler  = new \Automattic\WooCommerce\FraudProtection\BlackboxScriptHan
 $script_handler->init( $session_manager );
 
 $protector = new \Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\BlocksCheckoutProtector();
-$protector->init( $session_verifier, $blocked_session_message, $script_handler );
+$protector->init( $session_verifier, $blocked_session_message, $script_handler, new \Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\DuplicateCheckoutSubmissions() );
 $protector->register();
 
 wfp_smoke_assert(

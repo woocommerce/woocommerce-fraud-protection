@@ -8,6 +8,7 @@ declare( strict_types=1 );
 namespace Automattic\WooCommerce\FraudProtection;
 
 use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\CartItemsHash;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\GatewayNativeSupport;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\FraudProtectionController;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\GatewayIdPattern;
@@ -252,7 +253,7 @@ class GatewayRequestVerifier {
 	 */
 	private function get_verified_cart_items_hash( string $source, string $gateway_id ): ?string {
 		try {
-			return self::get_cart_items_hash();
+			return CartItemsHash::of_current_cart();
 		} catch ( \Throwable $e ) {
 			FraudProtectionController::log(
 				'warning',
@@ -475,7 +476,7 @@ class GatewayRequestVerifier {
 			}
 
 			// Changed cart items make a new attempt, which is verified normally.
-			if ( self::get_cart_items_hash() !== $record['cart_hash'] ) {
+			if ( CartItemsHash::of_current_cart() !== $record['cart_hash'] ) {
 				return $supplied_decision;
 			}
 
@@ -759,28 +760,5 @@ class GatewayRequestVerifier {
 	 */
 	private function set_reusable_decisions( array $records ): void {
 		WC()->session->set( self::REUSABLE_DECISIONS_SESSION_KEY, array() === $records ? null : $records );
-	}
-
-	/**
-	 * Get a hash of the current cart items and their quantities.
-	 *
-	 * Unlike `WC_Cart::get_cart_hash()`, it leaves out the total, which changes when shipping
-	 * or taxes are calculated after the gateway's request. Each cart item key already identifies
-	 * the product, its variation and its item data.
-	 *
-	 * @return string The hash, or an empty string without cart items.
-	 */
-	private static function get_cart_items_hash(): string {
-		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
-			return '';
-		}
-
-		$quantities = array();
-		foreach ( WC()->cart->get_cart() as $key => $item ) {
-			$quantities[ (string) $key ] = is_array( $item ) && is_numeric( $item['quantity'] ?? null ) ? (float) $item['quantity'] : 0;
-		}
-		ksort( $quantities );
-
-		return array() === $quantities ? '' : md5( (string) wp_json_encode( $quantities ) );
 	}
 }

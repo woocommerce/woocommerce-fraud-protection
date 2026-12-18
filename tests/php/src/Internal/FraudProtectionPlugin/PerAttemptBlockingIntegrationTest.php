@@ -15,6 +15,7 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ApiClient;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\PaymentDataResolver;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\BlocksCheckoutProtector;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\DuplicateCheckoutSubmissions;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Rules\RuleEvaluator;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionDataCollector;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
@@ -90,7 +91,7 @@ class PerAttemptBlockingIntegrationTest extends FraudProtectionUnitTestCase {
 		);
 
 		$this->sut = new BlocksCheckoutProtector();
-		$this->sut->init( $session_verifier, new BlockedSessionMessage(), $this->make_blackbox_script_handler() );
+		$this->sut->init( $session_verifier, new BlockedSessionMessage(), $this->make_blackbox_script_handler(), wc_get_container()->get( DuplicateCheckoutSubmissions::class ) );
 	}
 
 	/**
