@@ -31,8 +31,8 @@ defined( 'ABSPATH' ) || exit;
  * ID, from the same WooCommerce session, with the same gateway, cart items, and billing and
  * shipping details, gets the kept decision instead of a new verification. A matching merchant
  * rule still applies to it. A Store API request that pays an existing order is a new attempt
- * for that order: BlocksCheckoutProtector discards the decision kept for its session ID and
- * keeps none for it.
+ * for that order: BlocksCheckoutProtector verifies it through verify_without_reuse() and keeps
+ * no decision for it.
  *
  * The record is a transient rather than WooCommerce session data, because WooCommerce saves
  * the session only when the request ends: a second request that arrives while the first one
@@ -74,6 +74,15 @@ class DuplicateCheckoutSubmissions {
 	 * @var SessionVerifier
 	 */
 	private SessionVerifier $session_verifier;
+
+	/**
+	 * Whether a verification that must not reuse a kept decision is running.
+	 *
+	 * Set only during verify_without_reuse().
+	 *
+	 * @var bool
+	 */
+	private bool $reuse_excluded = false;
 
 	/**
 	 * Initialize with dependencies.
@@ -169,14 +178,17 @@ class DuplicateCheckoutSubmissions {
 	}
 
 	/**
-	 * Discard the decision kept for a session ID, so a submission that must not reuse it is verified.
+	 * Run the verification of a submission that must not reuse a kept decision.
 	 *
-	 * Like a submission that doesn't match, it uses the kept decision up.
+	 * No kept decision is supplied while the verification runs, including one that a concurrent
+	 * request keeps for the same session ID in the meantime. Like a submission that doesn't match,
+	 * it also uses up the decision already kept for its session ID.
 	 *
-	 * @param mixed $submitted_session_id The session ID the browser sent.
-	 * @return void
+	 * @param mixed                    $submitted_session_id The session ID the browser sent.
+	 * @param callable():FraudDecision $verify               Runs the verification and returns its decision.
+	 * @return FraudDecision The decision that the verification returned.
 	 */
-	public function discard_kept_decision( mixed $submitted_session_id ): void {
+	public function verify_without_reuse( mixed $submitted_session_id, callable $verify ): FraudDecision {
 		try {
 			$session_id = $this->session_id_normalizer->normalize( $submitted_session_id );
 			if ( '' !== $session_id ) {
@@ -193,6 +205,13 @@ class DuplicateCheckoutSubmissions {
 				true
 			);
 		}
+
+		$this->reuse_excluded = true;
+		try {
+			return $verify();
+		} finally {
+			$this->reuse_excluded = false;
+		}
 	}
 
 	/**
@@ -208,7 +227,7 @@ class DuplicateCheckoutSubmissions {
 	 */
 	public function supply_kept_decision( $supplied_decision, $source, $request_data, $session_id ) {
 		// An earlier callback's decision stands and leaves the record for a later repeat; see the class docblock.
-		if ( false !== $supplied_decision || ! is_string( $source ) || ! is_array( $request_data ) || ! is_string( $session_id ) || '' === $session_id ) {
+		if ( $this->reuse_excluded || false !== $supplied_decision || ! is_string( $source ) || ! is_array( $request_data ) || ! is_string( $session_id ) || '' === $session_id ) {
 			return $supplied_decision;
 		}
 

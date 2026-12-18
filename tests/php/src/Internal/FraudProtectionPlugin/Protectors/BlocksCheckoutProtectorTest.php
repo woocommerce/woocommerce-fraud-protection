@@ -1215,6 +1215,7 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		add_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
 		// Build the routes again so they use the registered extension schema.
 		$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		$detached       = $this->detach_other_protectors();
 
 		try {
 			$request = new \WP_REST_Request( 'POST', '/wc/store/v1/checkout/' . $order->get_id() );
@@ -1249,8 +1250,47 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 			WC()->payment_gateways()->init();
 			remove_action( 'woocommerce_store_api_checkout_update_order_from_request', array( $this->sut, 'extract_request_data' ), 10 );
 			remove_action( 'woocommerce_store_api_checkout_order_processed', array( $this->sut, 'verify_and_block' ) );
+			foreach ( $detached as $callback ) {
+				add_action( $callback['hook'], $callback['function'], $callback['priority'], $callback['accepted_args'] );
+			}
 			$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 		}
+	}
+
+	/**
+	 * Remove the hooks of the other BlocksCheckoutProtector instances, such as the plugin's own,
+	 * so only the SUT handles a request.
+	 *
+	 * @return array<int, array{hook: string, function: callable, priority: int, accepted_args: int}> The removed callbacks, to add back.
+	 */
+	private function detach_other_protectors(): array {
+		global $wp_filter;
+
+		$detached = array();
+		foreach ( array( 'woocommerce_store_api_checkout_update_order_from_request', 'woocommerce_store_api_checkout_order_processed' ) as $hook ) {
+			if ( ! isset( $wp_filter[ $hook ] ) ) {
+				continue;
+			}
+			foreach ( $wp_filter[ $hook ]->callbacks as $priority => $callbacks ) {
+				foreach ( $callbacks as $callback ) {
+					$function = $callback['function'];
+					if ( is_array( $function ) && $function[0] instanceof BlocksCheckoutProtector && $function[0] !== $this->sut ) {
+						$detached[] = array(
+							'hook'          => $hook,
+							'function'      => $function,
+							'priority'      => (int) $priority,
+							'accepted_args' => (int) $callback['accepted_args'],
+						);
+					}
+				}
+			}
+		}
+
+		foreach ( $detached as $callback ) {
+			remove_action( $callback['hook'], $callback['function'], $callback['priority'] );
+		}
+
+		return $detached;
 	}
 
 	/**
@@ -1425,31 +1465,9 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		$order->set_status( 'pending' );
 		$order->save();
 		$this->init_sut_with_service();
-		$checkout_order = \WC_Helper_Order::create_order();
 
 		try {
-			// The addresses as the route passes them, so the checkout submission has the same details.
-			$this->dispatch_pay_for_order_request( $order, 'other-session' );
-			$route_data = $this->get_request_data();
-
-			$this->sut->extract_request_data(
-				$checkout_order,
-				$this->create_mock_request(
-					'shared-session',
-					array(
-						'payment_method'   => 'bacs',
-						'billing_address'  => $route_data['billing_address'],
-						'shipping_address' => $route_data['shipping_address'],
-					)
-				)
-			);
-			try {
-				$this->sut->verify_and_block( $checkout_order );
-			} catch ( RouteException $e ) {
-				// The checkout submission is blocked; its decision is kept.
-				unset( $e );
-			}
-
+			$this->keep_checkout_decision_for( $order, 'shared-session' );
 			$response = $this->dispatch_pay_for_order_request( $order, 'shared-session' );
 		} finally {
 			remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
@@ -1458,5 +1476,79 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 
 		$this->assertSame( 403, $response->get_status(), 'The request should be blocked: ' . wp_json_encode( $response->get_data() ) );
 		$this->assertSame( 3, $this->service_verifications, 'The request should be verified' );
+	}
+
+	/**
+	 * @testdox A Store API request that pays an existing order doesn't reuse a decision that a concurrent checkout submission keeps while it is verified.
+	 */
+	public function test_pay_for_order_request_does_not_reuse_concurrent_checkout_decision(): void {
+		$order = \WC_Helper_Order::create_order( 0 );
+		$order->set_status( 'pending' );
+		$order->save();
+		// Only the keeper under test supplies kept decisions.
+		remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
+		$this->init_sut_with_service();
+		$transient_name = 'wc_fraud_protection_checkout_decision_' . md5( 'shared-session' );
+
+		try {
+			$this->keep_checkout_decision_for( $order, 'shared-session' );
+			$record = get_transient( $transient_name );
+			delete_transient( $transient_name );
+			// The concurrent checkout submission keeps its decision after this request used up the
+			// kept one, and before the kept decisions are looked up.
+			add_filter(
+				'woocommerce_fraud_protection_skip_session_verify',
+				function ( $supplied_decision ) use ( $transient_name, $record ) {
+					set_transient( $transient_name, $record, MINUTE_IN_SECONDS );
+					return $supplied_decision;
+				},
+				15
+			);
+
+			$response = $this->dispatch_pay_for_order_request( $order, 'shared-session' );
+		} finally {
+			remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
+			delete_transient( $transient_name );
+			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
+		}
+
+		$this->assertIsArray( $record, 'The checkout submission should keep its decision' );
+		$this->assertSame( 403, $response->get_status(), 'The request should be blocked: ' . wp_json_encode( $response->get_data() ) );
+		$this->assertSame( 3, $this->service_verifications, 'The request should be verified' );
+	}
+
+	/**
+	 * Verify a cart checkout submission whose details match a Store API request that pays the order,
+	 * so its decision is kept for that request's session ID.
+	 *
+	 * It first sends such a request with another session ID, to get the addresses as the route
+	 * passes them. Both verifications reach the service.
+	 *
+	 * @param \WC_Order $order      The order that the later request pays.
+	 * @param string    $session_id The session ID of the checkout submission.
+	 */
+	private function keep_checkout_decision_for( \WC_Order $order, string $session_id ): void {
+		$this->dispatch_pay_for_order_request( $order, 'other-session' );
+		$route_data = $this->get_request_data();
+
+		$checkout_order = \WC_Helper_Order::create_order();
+		$this->sut->extract_request_data(
+			$checkout_order,
+			$this->create_mock_request(
+				$session_id,
+				array(
+					'payment_method'   => 'bacs',
+					'billing_address'  => $route_data['billing_address'],
+					'shipping_address' => $route_data['shipping_address'],
+				)
+			)
+		);
+
+		try {
+			$this->sut->verify_and_block( $checkout_order );
+		} catch ( RouteException $e ) {
+			// The checkout submission is blocked; its decision is kept.
+			unset( $e );
+		}
 	}
 }

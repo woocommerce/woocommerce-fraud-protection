@@ -208,19 +208,16 @@ class BlocksCheckoutProtector {
 		}
 
 		$session_id = $this->get_submitted_session_id();
-
-		// Paying an existing order is a new attempt for that order: it neither reuses
-		// nor keeps the decision of a checkout submission.
-		if ( $this->pays_existing_order ) {
-			$this->duplicate_submissions->discard_kept_decision( $session_id );
-		}
-
-		$decision = $this->session_verifier->verify_session(
+		$verify     = fn(): FraudDecision => $this->session_verifier->verify_session(
 			$session_id,
 			self::SOURCE,
 			$order->get_id(),
 			$this->request_data
 		);
+
+		// Paying an existing order is a new attempt for that order: it neither reuses
+		// nor keeps the decision of a checkout submission.
+		$decision = $this->pays_existing_order ? $this->duplicate_submissions->verify_without_reuse( $session_id, $verify ) : $verify();
 
 		if ( ! $this->pays_existing_order ) {
 			$this->duplicate_submissions->keep_decision( self::SOURCE, $session_id, $decision, $this->request_data );
