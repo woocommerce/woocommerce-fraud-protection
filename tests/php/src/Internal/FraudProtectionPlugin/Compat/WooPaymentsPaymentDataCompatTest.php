@@ -298,6 +298,26 @@ if ( ! class_exists( '\WC_Payments', false ) ) {
 	class_alias( __NAMESPACE__ . '\WC_Payments_Features_Stub', 'WC_Payments_Features' );
 }
 
+// Stub the class of the WooPayments plugin's own gateways if the real class isn't loaded.
+if ( ! class_exists( '\WC_Payment_Gateway_WCPay', false ) ) {
+	// phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound
+	/** WooPayments gateway test stub. */
+	class WC_Payment_Gateway_WCPay_Stub extends \WC_Payment_Gateway {
+
+		/**
+		 * Constructor.
+		 *
+		 * @param string $id Gateway ID.
+		 */
+		public function __construct( string $id ) {
+			$this->id      = $id;
+			$this->enabled = 'yes';
+		}
+	}
+
+	class_alias( __NAMESPACE__ . '\WC_Payment_Gateway_WCPay_Stub', 'WC_Payment_Gateway_WCPay' );
+}
+
 // phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound
 /** WooPay request proof test stub. */
 class WooPay_Session_Stub {
@@ -362,6 +382,21 @@ class WooPaymentsPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		$this->sut = new WooPaymentsPaymentDataCompat();
 		$this->sut->init( $this->gateway_payment_data );
 		$this->sut->register();
+
+		$this->register_payment_gateways( ...self::woopayments_gateways() );
+	}
+
+	/**
+	 * The WooPayments plugin's own gateways that the tests use.
+	 *
+	 * @return \WC_Payment_Gateway[]
+	 */
+	private static function woopayments_gateways(): array {
+		return array(
+			new \WC_Payment_Gateway_WCPay( 'woocommerce_payments' ),
+			new \WC_Payment_Gateway_WCPay( 'woocommerce_payments_sepa_debit' ),
+			new \WC_Payment_Gateway_WCPay( 'woocommerce_payments_bancontact' ),
+		);
 	}
 
 	/**
@@ -395,7 +430,7 @@ class WooPaymentsPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 	 * @testdox A declaration on one WooPayments APM gateway covers only that payment method.
 	 */
 	public function test_apm_gateway_declaration_covers_only_its_attempts(): void {
-		$this->register_payment_gateways( new FakeNativeGateway( 'woocommerce_payments_sepa_debit', array( FraudProtectionFeature::PAYMENT_DATA ) ) );
+		$this->register_payment_gateways( new \WC_Payment_Gateway_WCPay( 'woocommerce_payments' ), new FakeNativeGateway( 'woocommerce_payments_sepa_debit', array( FraudProtectionFeature::PAYMENT_DATA ) ) );
 		\WC_Payments::set_live( false );
 		$resolved = new PaymentMethodData( 'woocommerce_payments_sepa_debit' );
 
@@ -581,6 +616,48 @@ class WooPaymentsPaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		);
 
 		$this->assertSame( PaymentMode::Unknown->value, $result->to_array()['transaction_mode'] );
+	}
+
+	/**
+	 * @testdox Reports WooPayments' mode for its own payment method gateways.
+	 */
+	public function test_includes_mode_for_woopayments_payment_method_gateway(): void {
+		\WC_Payments::set_live( false );
+
+		$result = $this->resolve( new PaymentMethodData( 'woocommerce_payments_bancontact' ), array() );
+
+		$this->assertSame( PaymentMode::Test->value, $result->to_array()['transaction_mode'] );
+	}
+
+	/**
+	 * @testdox Reports an unknown mode for a gateway with a WooPayments-like ID that WooPayments doesn't own.
+	 * @dataProvider not_woopayments_gateway_provider
+	 *
+	 * @param bool $registered Whether a gateway with the ID is registered at all.
+	 */
+	public function test_unknown_mode_for_gateway_not_owned_by_woopayments( bool $registered ): void {
+		\WC_Payments::set_live( false );
+		if ( $registered ) {
+			$this->register_payment_gateways( new \WC_Payment_Gateway_WCPay( 'woocommerce_payments' ), new FakeNativeGateway( 'woocommerce_payments_other', array() ) );
+		} else {
+			$this->register_payment_gateways( new \WC_Payment_Gateway_WCPay( 'woocommerce_payments' ) );
+		}
+
+		$result = $this->resolve( new PaymentMethodData( 'woocommerce_payments_other' ), array() );
+
+		$this->assertSame( PaymentMode::Unknown->value, $result->to_array()['transaction_mode'], "WooPayments' test mode must not describe another plugin's payments" );
+	}
+
+	/**
+	 * Gateways with a WooPayments-like ID that WooPayments doesn't own.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public function not_woopayments_gateway_provider(): array {
+		return array(
+			"another plugin's gateway" => array( true ),
+			'unregistered gateway'     => array( false ),
+		);
 	}
 
 	/**

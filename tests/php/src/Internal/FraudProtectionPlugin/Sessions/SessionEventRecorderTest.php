@@ -11,6 +11,7 @@ use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Database\SchemaManager;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\MerchantListsFeature;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\Rule;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\SessionTrigger;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventStore;
@@ -119,13 +120,14 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 	/**
 	 * Record a verify result and return the event row captured by the store mock.
 	 *
-	 * @param VerifyResult  $result       The verify result to record.
-	 * @param FraudDecision $applied      The decision actually applied.
-	 * @param ?array        $payload      The session data payload (defaults to {@see a_session_data_payload()}).
-	 * @param ?Rule         $matched_rule The merchant rule that decided the outcome, if any.
+	 * @param VerifyResult    $result       The verify result to record.
+	 * @param FraudDecision   $applied      The decision actually applied.
+	 * @param ?array          $payload      The session data payload (defaults to {@see a_session_data_payload()}).
+	 * @param ?Rule           $matched_rule The merchant rule that decided the outcome, if any.
+	 * @param ?SessionTrigger $trigger    The trigger that decided the outcome when no rule did.
 	 * @return ?array The captured event row.
 	 */
-	private function record_result_and_capture( VerifyResult $result, FraudDecision $applied, ?array $payload = null, ?Rule $matched_rule = null ): ?array {
+	private function record_result_and_capture( VerifyResult $result, FraudDecision $applied, ?array $payload = null, ?Rule $matched_rule = null, ?SessionTrigger $trigger = null ): ?array {
 		$captured = null;
 		$this->event_store
 			->method( 'record_event' )
@@ -136,7 +138,7 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 				}
 			);
 
-		$this->sut->record_decision( $result, $applied, $payload ?? $this->a_session_data_payload(), $matched_rule );
+		$this->sut->record_decision( $result, $applied, $payload ?? $this->a_session_data_payload(), $matched_rule, $trigger );
 
 		return $captured;
 	}
@@ -307,6 +309,48 @@ class SessionEventRecorderTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( 'block', $captured['decision'] );
 		$this->assertSame( 'allowed', $captured['final_status'] );
 		$this->assertSame( 'request_rejected', $captured['trigger_type'] );
+	}
+
+	/**
+	 * @testdox Should record a block not enforced for a test mode payment under the test_mode trigger, keeping the received block.
+	 * @dataProvider exemptable_block_provider
+	 *
+	 * @param VerifyResult $result The verify result.
+	 */
+	public function test_records_test_mode_trigger( VerifyResult $result ): void {
+		$captured = $this->record_result_and_capture( $result, FraudDecision::Allow, null, null, SessionTrigger::TestMode );
+
+		$this->assertSame( 'block', $captured['decision'] );
+		$this->assertSame( 'allowed', $captured['final_status'] );
+		$this->assertSame( 'test_mode', $captured['trigger_type'] );
+		$this->assertNull( $captured['matched_rule_id'] );
+	}
+
+	/**
+	 * Received blocks that a test mode payment can be exempted from.
+	 *
+	 * @return array<string, array{VerifyResult}>
+	 */
+	public function exemptable_block_provider(): array {
+		return array(
+			'service block'    => array( VerifyResult::create( FraudDecision::Block, 'session-xyz', 0.87 ) ),
+			'rejected request' => array( VerifyResult::request_rejected() ),
+		);
+	}
+
+	/**
+	 * @testdox Should let a matched rule take priority over the test_mode trigger.
+	 */
+	public function test_matched_rule_trigger_takes_precedence_over_test_mode(): void {
+		$captured = $this->record_result_and_capture(
+			$this->a_verify_result( FraudDecision::Block ),
+			FraudDecision::Block,
+			null,
+			$this->a_matching_rule( FraudDecision::Block ),
+			SessionTrigger::TestMode
+		);
+
+		$this->assertSame( 'block_rule', $captured['trigger_type'] );
 	}
 
 	/**

@@ -329,19 +329,20 @@ class SessionEventStore {
 	/**
 	 * Count Tracker-only session outcomes recorded during the previous 30 days.
 	 *
-	 * @return array{sessions_total_30d: int, automatic_allows_applied_30d: int, verify_errors_30d: int, requests_rejected_30d: int}
+	 * @return array{sessions_total_30d: int, automatic_allows_applied_30d: int, verify_errors_30d: int, requests_rejected_30d: int, test_mode_allows_30d: int}
 	 * @throws \RuntimeException When the aggregate query fails.
 	 */
 	public function get_tracker_counts(): array {
 		global $wpdb;
 
 		$cached_counts = get_transient( self::TRACKER_COUNTS_TRANSIENT );
-		if ( $this->has_valid_cached_counts( $cached_counts, array( 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d' ) ) ) {
+		if ( $this->has_valid_cached_counts( $cached_counts, array( 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d', 'test_mode_allows_30d' ) ) ) {
 			return array(
 				'sessions_total_30d'           => $cached_counts['sessions_total_30d'],
 				'automatic_allows_applied_30d' => $cached_counts['automatic_allows_applied_30d'],
 				'verify_errors_30d'            => $cached_counts['verify_errors_30d'],
 				'requests_rejected_30d'        => $cached_counts['requests_rejected_30d'],
+				'test_mode_allows_30d'         => $cached_counts['test_mode_allows_30d'],
 			);
 		}
 
@@ -352,7 +353,8 @@ class SessionEventStore {
 			COUNT(*) AS sessions_total_30d,
 			SUM( CASE WHEN trigger_type = %s AND decision = %s AND final_status = %s THEN 1 ELSE 0 END ) AS automatic_allows_applied_30d,
 			SUM( CASE WHEN trigger_type = %s THEN 1 ELSE 0 END ) AS verify_errors_30d,
-			SUM( CASE WHEN trigger_type = %s THEN 1 ELSE 0 END ) AS requests_rejected_30d
+			SUM( CASE WHEN trigger_type = %s THEN 1 ELSE 0 END ) AS requests_rejected_30d,
+			SUM( CASE WHEN trigger_type = %s THEN 1 ELSE 0 END ) AS test_mode_allows_30d
 			FROM {$table}
 			WHERE recorded_at >= %s";
 
@@ -362,6 +364,7 @@ class SessionEventStore {
 			SessionFinalStatus::Allowed->value,
 			SessionTrigger::VerifyError->value,
 			SessionTrigger::RequestRejected->value,
+			SessionTrigger::TestMode->value,
 			$cutoff,
 		);
 
@@ -377,6 +380,7 @@ class SessionEventStore {
 			'automatic_allows_applied_30d' => (int) $counts['automatic_allows_applied_30d'],
 			'verify_errors_30d'            => (int) $counts['verify_errors_30d'],
 			'requests_rejected_30d'        => (int) $counts['requests_rejected_30d'],
+			'test_mode_allows_30d'         => (int) $counts['test_mode_allows_30d'],
 		);
 
 		set_transient( self::TRACKER_COUNTS_TRANSIENT, $tracker_counts, self::TRACKER_COUNTS_CACHE_TTL );

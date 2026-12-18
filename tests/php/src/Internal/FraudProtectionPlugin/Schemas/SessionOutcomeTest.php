@@ -39,6 +39,7 @@ class SessionOutcomeTest extends FraudProtectionUnitTestCase {
 			'enforced block'                  => array( self::row( 'blackbox', 'blocked', 'block' ), SessionOutcome::BlockedAutomatically ),
 			'block enforced despite decision' => array( self::row( 'blackbox', 'blocked', 'allow' ), SessionOutcome::BlockedAutomatically ),
 			'block not enforced'              => array( self::row( 'blackbox', 'allowed', 'block' ), SessionOutcome::FlaggedByFraudPrevention ),
+			'block not enforced in test mode' => array( self::row( 'test_mode', 'allowed', 'block' ), SessionOutcome::AllowedInTestMode ),
 			'genuine allow'                   => array( self::row( 'blackbox', 'allowed', 'allow' ), SessionOutcome::Allowed ),
 			'fail-open allow'                 => array( self::row( 'verify_error', 'allowed', 'allow' ), SessionOutcome::Allowed ),
 			'rejected request'                => array( self::row( 'request_rejected', 'allowed', 'allow' ), SessionOutcome::Allowed ),
@@ -65,11 +66,12 @@ class SessionOutcomeTest extends FraudProtectionUnitTestCase {
 	 * @return array<string, array{SessionOutcome, string}>
 	 */
 	public function sql_condition_provider(): array {
-		$no_rule = "trigger_type NOT IN ('allow_rule', 'block_rule')";
+		$no_rule = "trigger_type NOT IN ('allow_rule', 'block_rule', 'test_mode')";
 
 		return array(
 			'allowed by rules'            => array( SessionOutcome::AllowedByRules, "trigger_type = 'allow_rule'" ),
 			'blocked by rules'            => array( SessionOutcome::BlockedByRules, "trigger_type = 'block_rule'" ),
+			'allowed in test mode'        => array( SessionOutcome::AllowedInTestMode, "trigger_type = 'test_mode'" ),
 			'blocked automatically'       => array( SessionOutcome::BlockedAutomatically, $no_rule . " AND final_status = 'blocked'" ),
 			'flagged by fraud prevention' => array( SessionOutcome::FlaggedByFraudPrevention, $no_rule . " AND final_status <> 'blocked' AND decision = 'block'" ),
 			'allowed'                     => array( SessionOutcome::Allowed, $no_rule . " AND final_status <> 'blocked' AND decision <> 'block'" ),

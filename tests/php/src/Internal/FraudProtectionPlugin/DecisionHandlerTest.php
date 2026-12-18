@@ -11,6 +11,7 @@ use Automattic\WooCommerce\FraudProtection\Schemas\FraudDecision;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Rules\RuleEvaluator;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\Rule;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\SessionTrigger;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionEventRecorder;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Settings\AutomaticProtectionSource;
@@ -81,6 +82,7 @@ class DecisionHandlerTest extends FraudProtectionUnitTestCase {
 		WC()->session = $this->original_session;
 		remove_all_filters( 'woocommerce_fraud_protection_automated_decision' );
 		$this->automatic_protection->reset();
+		remove_all_filters( 'woocommerce_fraud_protection_block_test_mode_payments' );
 		remove_all_actions( 'woocommerce_fraud_protection_rule_applied' );
 		parent::tearDown();
 	}
@@ -654,6 +656,282 @@ class DecisionHandlerTest extends FraudProtectionUnitTestCase {
 			->with( $verify_result, FraudDecision::Allow, $this->anything() );
 
 		$this->sut->apply_decision( $verify_result, array( 'session_id' => 'test' ), null );
+	}
+
+	/*
+	|--------------------------------------------------------------------------
+	| Test Mode Exemption Tests
+	|--------------------------------------------------------------------------
+	*/
+
+	/**
+	 * Session data whose resolved payment data reports the given transaction mode.
+	 *
+	 * @param mixed $transaction_mode The transaction_mode value of the payment data.
+	 * @return array<string, mixed>
+	 */
+	private static function session_data_with_transaction_mode( $transaction_mode ): array {
+		return array(
+			'session_id' => 'test',
+			'payment'    => array(
+				'gateway'          => 'woocommerce_payments',
+				'transaction_mode' => $transaction_mode,
+			),
+		);
+	}
+
+	/**
+	 * @testdox Allows and records a block for a test mode payment.
+	 */
+	public function test_test_mode_payment_block_is_allowed(): void {
+		$this->automatic_protection->set_enabled( true );
+		$verify_result = VerifyResult::create( FraudDecision::Block, 'test-session' );
+
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, SessionTrigger::TestMode );
+
+		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
+
+		$this->assertSame( FraudDecision::Allow, $result, 'A test mode payment must not be blocked automatically' );
+		$this->assertLogged( 'info', 'The payment was made in test mode, which automatic blocking skips' );
+	}
+
+	/**
+	 * @testdox Enforces a block for a payment that is not reported in test mode.
+	 * @dataProvider not_test_mode_provider
+	 *
+	 * @param array<string, mixed> $session_data The session data.
+	 */
+	public function test_block_is_enforced_when_the_payment_is_not_in_test_mode( array $session_data ): void {
+		$this->automatic_protection->set_enabled( true );
+		$filter_calls  = $this->count_block_test_mode_payments_filter_calls();
+		$verify_result = VerifyResult::create( FraudDecision::Block, 'test-session' );
+
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( $verify_result, FraudDecision::Block, $this->anything(), null, null );
+
+		$result = $this->sut->apply_decision( $verify_result, $session_data, null );
+
+		$this->assertSame( FraudDecision::Block, $result );
+		$this->assertSame( 0, $filter_calls->count, 'The filter only runs for test mode payments' );
+	}
+
+	/**
+	 * Session data whose payment is not reported in test mode.
+	 *
+	 * @return array<string, array{array<string, mixed>}>
+	 */
+	public function not_test_mode_provider(): array {
+		return array(
+			'live mode payment'                  => array( self::session_data_with_transaction_mode( 'live' ) ),
+			'unknown mode payment'               => array( self::session_data_with_transaction_mode( 'unknown' ) ),
+			'non-string transaction mode'        => array( self::session_data_with_transaction_mode( array( 'test' ) ) ),
+			'payment data without a mode'        => array( array( 'payment' => array( 'gateway' => 'woocommerce_payments' ) ) ),
+			'payment data that was not resolved' => array( array( 'payment' => null ) ),
+			'no payment data'                    => array( array( 'session_id' => 'test' ) ),
+		);
+	}
+
+	/**
+	 * @testdox Blocks a test mode payment when the block_test_mode_payments filter returns true.
+	 */
+	public function test_filter_keeps_automatic_blocking_for_test_mode_payments(): void {
+		$this->automatic_protection->set_enabled( true );
+		$received = null;
+		add_filter(
+			'woocommerce_fraud_protection_block_test_mode_payments',
+			function ( $block, $session_data ) use ( &$received ) {
+				$received = array( $block, $session_data );
+				return true;
+			},
+			10,
+			2
+		);
+		$verify_result = VerifyResult::create( FraudDecision::Block, 'test-session', 0.9 );
+
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( $verify_result, FraudDecision::Block, $this->anything(), null, null );
+
+		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
+
+		$this->assertSame( FraudDecision::Block, $result );
+		$this->assertIsArray( $received, 'The filter must run for a flagged test mode payment' );
+		$this->assertFalse( $received[0], 'The filter defaults to not blocking' );
+		$this->assertSame( 'test', $received[1]['payment']['transaction_mode'] );
+		$this->assertSame(
+			array(
+				'risk_score'     => 0.9,
+				'payment_method' => 'woocommerce_payments',
+			),
+			$received[1]['verify_result']
+		);
+	}
+
+	/**
+	 * @testdox Keeps a test mode payment exempt when the block_test_mode_payments filter returns a value that is not a boolean.
+	 * @dataProvider invalid_block_test_mode_payments_value_provider
+	 *
+	 * @param mixed  $value         The value the filter returns.
+	 * @param string $argument_type The type the warning reports.
+	 */
+	public function test_invalid_filter_value_keeps_the_exemption( $value, string $argument_type ): void {
+		$this->automatic_protection->set_enabled( true );
+		add_filter( 'woocommerce_fraud_protection_block_test_mode_payments', fn() => $value );
+		$verify_result = VerifyResult::create( FraudDecision::Block, 'test-session' );
+
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, SessionTrigger::TestMode );
+
+		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
+
+		$this->assertSame( FraudDecision::Allow, $result );
+		$this->assertLogged(
+			'warning',
+			'returned a value that is not a boolean',
+			array(
+				'filter'        => 'woocommerce_fraud_protection_block_test_mode_payments',
+				'argument_type' => $argument_type,
+			),
+			true
+		);
+	}
+
+	/**
+	 * Values that are not booleans.
+	 *
+	 * @return array<string, array{mixed, string}>
+	 */
+	public function invalid_block_test_mode_payments_value_provider(): array {
+		return array(
+			'string'  => array( 'yes', 'string' ),
+			'integer' => array( 1, 'integer' ),
+			'null'    => array( null, 'NULL' ),
+		);
+	}
+
+	/**
+	 * @testdox Keeps a test mode payment exempt when the block_test_mode_payments filter throws.
+	 */
+	public function test_throwing_filter_keeps_the_exemption(): void {
+		$this->automatic_protection->set_enabled( true );
+		add_filter(
+			'woocommerce_fraud_protection_block_test_mode_payments',
+			function () {
+				throw new \RuntimeException( 'Broken callback' );
+			}
+		);
+		$verify_result = VerifyResult::create( FraudDecision::Block, 'test-session' );
+
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, SessionTrigger::TestMode );
+
+		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
+
+		$this->assertSame( FraudDecision::Allow, $result );
+		$this->assertLogged(
+			'warning',
+			'Filter `woocommerce_fraud_protection_block_test_mode_payments` threw',
+			array(
+				'filter'          => 'woocommerce_fraud_protection_block_test_mode_payments',
+				'exception_class' => \RuntimeException::class,
+			),
+			true
+		);
+	}
+
+	/**
+	 * @testdox Allows and records as exempt a block that the automated-decision filter returns for a test mode payment.
+	 */
+	public function test_test_mode_payment_allows_a_filter_block(): void {
+		$this->automatic_protection->set_enabled( true );
+		add_filter( 'woocommerce_fraud_protection_automated_decision', fn() => FraudDecision::Block );
+		$verify_result = VerifyResult::create( FraudDecision::Allow, 'test-session' );
+
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, SessionTrigger::TestMode );
+
+		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
+
+		$this->assertSame( FraudDecision::Allow, $result, 'The exemption applies after the filter, like the automatic-protection setting' );
+	}
+
+	/**
+	 * @testdox Records a block suppressed by disabled automatic protection as flagged, not as a test mode allow.
+	 */
+	public function test_disabled_automatic_protection_takes_precedence_over_the_exemption(): void {
+		$this->automatic_protection->set_enabled( false );
+		$filter_calls  = $this->count_block_test_mode_payments_filter_calls();
+		$verify_result = VerifyResult::create( FraudDecision::Block, 'test-session' );
+
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, null );
+
+		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
+
+		$this->assertSame( FraudDecision::Allow, $result );
+		$this->assertSame( 0, $filter_calls->count, 'The filter does not run when automatic blocking is off' );
+	}
+
+	/**
+	 * @testdox Records an allow for a test mode payment as a plain allow.
+	 */
+	public function test_allow_for_a_test_mode_payment_is_not_marked_as_exempt(): void {
+		$filter_calls  = $this->count_block_test_mode_payments_filter_calls();
+		$verify_result = VerifyResult::create( FraudDecision::Allow, 'test-session' );
+
+		$this->event_recorder
+			->expects( $this->once() )
+			->method( 'record_decision' )
+			->with( $verify_result, FraudDecision::Allow, $this->anything(), null, null );
+
+		$result = $this->sut->apply_decision( $verify_result, self::session_data_with_transaction_mode( 'test' ), null );
+
+		$this->assertSame( FraudDecision::Allow, $result );
+		$this->assertSame( 0, $filter_calls->count, 'The filter only runs for payments that would be blocked' );
+	}
+
+	/**
+	 * @testdox A matching merchant block rule still blocks a test mode payment.
+	 */
+	public function test_block_rule_enforces_for_a_test_mode_payment(): void {
+		$this->rule_evaluator->expects( $this->once() )->method( 'evaluate_for_session' )->willReturn( $this->a_matching_rule( FraudDecision::Block ) );
+
+		$result = $this->apply_prepared_decision( VerifyResult::create( FraudDecision::Block, 'test-session' ), self::session_data_with_transaction_mode( 'test' ) );
+
+		$this->assertSame( FraudDecision::Block, $result, 'The merchant block rule must enforce for test mode payments' );
+	}
+
+	/**
+	 * Count the calls to the block_test_mode_payments filter, leaving its value unchanged.
+	 *
+	 * @return \stdClass An object whose `count` property holds the number of calls.
+	 */
+	private function count_block_test_mode_payments_filter_calls(): \stdClass {
+		$calls        = new \stdClass();
+		$calls->count = 0;
+		add_filter(
+			'woocommerce_fraud_protection_block_test_mode_payments',
+			function ( $block ) use ( $calls ) {
+				++$calls->count;
+				return $block;
+			}
+		);
+
+		return $calls;
 	}
 
 	/*

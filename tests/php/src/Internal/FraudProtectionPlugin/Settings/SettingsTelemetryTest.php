@@ -158,6 +158,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 			'automatic_allows_applied_30d'      => 0,
 			'verify_errors_30d'                 => 0,
 			'requests_rejected_30d'             => 0,
+			'test_mode_allows_30d'              => 0,
 			'allow_rules_total'                 => 0,
 			'block_rules_total'                 => 0,
 		);
@@ -266,6 +267,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 				'automatic_allows_applied_30d' => 22,
 				'verify_errors_30d'            => 23,
 				'requests_rejected_30d'        => 24,
+				'test_mode_allows_30d'         => 25,
 			)
 		);
 		$this->rule_store->method( 'get_active_counts' )->willReturn(
@@ -284,6 +286,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( 22, $plugin['automatic_allows_applied_30d'] );
 		$this->assertSame( 23, $plugin['verify_errors_30d'] );
 		$this->assertSame( 24, $plugin['requests_rejected_30d'] );
+		$this->assertSame( 25, $plugin['test_mode_allows_30d'] );
 		$this->assertSame( 2, $plugin['allow_rules_total'] );
 		$this->assertSame( 1, $plugin['block_rules_total'] );
 	}
@@ -324,6 +327,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 					'automatic_allows_applied_30d' => 22,
 					'verify_errors_30d'            => 23,
 					'requests_rejected_30d'        => 24,
+					'test_mode_allows_30d'         => 25,
 				)
 			);
 		}
@@ -344,7 +348,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 		$this->assertSame( 'disabled', $plugin['merchant_facing_features_status'] );
 		$this->assertSame( 'enabled', $plugin['automatic_protection_status'] );
 		$this->assertSame( 'manual', $plugin['automatic_protection_source'] );
-		$count_keys = array( 'automatic_blocks_suppressed_30d', 'automatic_blocks_applied_30d', 'allow_rule_matches_30d', 'block_rule_matches_30d', 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d', 'allow_rules_total', 'block_rules_total' );
+		$count_keys = array( 'automatic_blocks_suppressed_30d', 'automatic_blocks_applied_30d', 'allow_rule_matches_30d', 'block_rule_matches_30d', 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d', 'test_mode_allows_30d', 'allow_rules_total', 'block_rules_total' );
 		foreach ( $count_keys as $key ) {
 			if ( in_array( $key, $missing_keys, true ) ) {
 				$this->assertArrayNotHasKey( $key, $plugin );
@@ -362,7 +366,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 	public function tracker_failure_provider(): array {
 		return array(
 			'performance query' => array( 'performance', array( 'automatic_blocks_suppressed_30d', 'automatic_blocks_applied_30d', 'allow_rule_matches_30d', 'block_rule_matches_30d' ) ),
-			'tracker query'     => array( 'tracker', array( 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d' ) ),
+			'tracker query'     => array( 'tracker', array( 'sessions_total_30d', 'automatic_allows_applied_30d', 'verify_errors_30d', 'requests_rejected_30d', 'test_mode_allows_30d' ) ),
 			'rule query'        => array( 'rules', array( 'allow_rules_total', 'block_rules_total' ) ),
 		);
 	}
@@ -701,6 +705,7 @@ class SettingsTelemetryTest extends FraudProtectionUnitTestCase {
 				'automatic_allows_applied_30d' => 0,
 				'verify_errors_30d'            => 0,
 				'requests_rejected_30d'        => 0,
+				'test_mode_allows_30d'         => 0,
 			)
 		);
 		$this->rule_store->method( 'get_active_counts' )->willReturn(

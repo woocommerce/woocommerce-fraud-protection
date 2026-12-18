@@ -247,6 +247,7 @@ The plugin's own hooks are public API, documented in the [API reference](../api-
 | [`woocommerce_fraud_protection_skip_session_verify`](../api-reference.md#woocommerce_fraud_protection_skip_session_verify) | filter | `SessionVerifier::verify_session()`, before it calls the service |
 | [`woocommerce_fraud_protection_resolved_payment_data`](../api-reference.md#woocommerce_fraud_protection_resolved_payment_data) | filter | `PaymentDataResolver` |
 | [`woocommerce_fraud_protection_automated_decision`](../api-reference.md#woocommerce_fraud_protection_automated_decision) | filter | `DecisionHandler` |
+| [`woocommerce_fraud_protection_block_test_mode_payments`](../api-reference.md#woocommerce_fraud_protection_block_test_mode_payments) | filter | `DecisionHandler`, for a test mode payment that automatic blocking would block |
 | [`woocommerce_fraud_protection_rule_applied`](../api-reference.md#woocommerce_fraud_protection_rule_applied) | action | `DecisionHandler` |
 | [`woocommerce_fraud_protection_register_native_integrations`](../api-reference.md#woocommerce_fraud_protection_register_native_integrations) | action | `ExtensionNativeSupport`, once per request, the first time a declaration is looked up after `init` |
 | [`woocommerce_fraud_protection_script_attributes`](../api-reference.md#woocommerce_fraud_protection_script_attributes) | filter | `BlackboxScriptHandler`, for each shared script tag |

@@ -19,7 +19,8 @@ type OutcomeDefinition = {
 	intent: BadgeIntent;
 };
 
-// The four summarized outcomes plus the plain allow, keyed by their REST value.
+// The four summarized outcomes, the plain allow and the test mode allow, keyed
+// by their REST value.
 // Labels reuse the merchant-facing wording from the performance summary.
 const OUTCOMES: Record< Outcome, OutcomeDefinition > = {
 	allowed: {
@@ -38,6 +39,13 @@ const OUTCOMES: Record< Outcome, OutcomeDefinition > = {
 		// "Flagged by fraud prevention".
 		label: __( 'Allowed, flagged', 'woocommerce-fraud-protection' ),
 		intent: 'medium',
+	},
+	allowed_in_test_mode: {
+		// Used for the Outcome filter option. The Outcome column itself renders an
+		// "Allowed" badge plus a "Test mode" badge and an info popover (see
+		// OutcomeBadge).
+		label: __( 'Allowed, test mode', 'woocommerce-fraud-protection' ),
+		intent: 'informational',
 	},
 	blocked_automatically: {
 		label: __( 'Blocked', 'woocommerce-fraud-protection' ),
@@ -87,6 +95,37 @@ export function OutcomeBadge( {
 					enabledAt={ automaticProtectionEnabledAt }
 					settingsUrl={ settingsUrl }
 				/>
+			</span>
+		);
+	}
+
+	// A flagged attempt that was allowed because the payment was made in test
+	// mode reads as an "Allowed" badge next to a "Test mode" badge and an info
+	// icon whose popover explains it.
+	if ( 'allowed_in_test_mode' === outcome ) {
+		return (
+			<span className="wc-fraud-protection-checkout-attempts__status">
+				<Badge intent={ OUTCOMES.allowed.intent }>
+					{ OUTCOMES.allowed.label }
+				</Badge>
+				<Badge intent={ OUTCOMES.allowed_in_test_mode.intent }>
+					{ __( 'Test mode', 'woocommerce-fraud-protection' ) }
+				</Badge>
+				<OutcomeInfo
+					ariaLabel={ __(
+						'Why was this allowed?',
+						'woocommerce-fraud-protection'
+					) }
+					title={ __(
+						'Why this payment attempt was allowed',
+						'woocommerce-fraud-protection'
+					) }
+				>
+					{ __(
+						"Flagged but not blocked because the payment was made in test mode. Automatic blocking doesn't apply to test mode payments.",
+						'woocommerce-fraud-protection'
+					) }
+				</OutcomeInfo>
 			</span>
 		);
 	}

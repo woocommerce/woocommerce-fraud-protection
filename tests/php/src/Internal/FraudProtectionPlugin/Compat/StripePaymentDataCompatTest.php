@@ -58,6 +58,45 @@ if ( ! class_exists( '\WC_Stripe_Mode', false ) ) {
 	class_alias( __NAMESPACE__ . '\WC_Stripe_Mode_Stub', 'WC_Stripe_Mode' );
 }
 
+// Stub the base classes of the Stripe plugin's own gateways if the real classes aren't loaded.
+if ( ! class_exists( '\WC_Stripe_Payment_Gateway', false ) ) {
+	// phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound
+	/** Stripe main gateway test stub. */
+	class WC_Stripe_Payment_Gateway_Stub extends \WC_Payment_Gateway {
+
+		/**
+		 * Constructor.
+		 *
+		 * @param string $id Gateway ID.
+		 */
+		public function __construct( string $id ) {
+			$this->id      = $id;
+			$this->enabled = 'yes';
+		}
+	}
+
+	class_alias( __NAMESPACE__ . '\WC_Stripe_Payment_Gateway_Stub', 'WC_Stripe_Payment_Gateway' );
+}
+
+if ( ! class_exists( '\WC_Stripe_UPE_Payment_Method', false ) ) {
+	// phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound
+	/** Stripe payment method gateway test stub. */
+	class WC_Stripe_UPE_Payment_Method_Stub extends \WC_Payment_Gateway {
+
+		/**
+		 * Constructor.
+		 *
+		 * @param string $id Gateway ID.
+		 */
+		public function __construct( string $id ) {
+			$this->id      = $id;
+			$this->enabled = 'yes';
+		}
+	}
+
+	class_alias( __NAMESPACE__ . '\WC_Stripe_UPE_Payment_Method_Stub', 'WC_Stripe_UPE_Payment_Method' );
+}
+
 // Stub WC_Stripe and its account service if the real class isn't loaded.
 if ( ! class_exists( '\WC_Stripe', false ) ) {
 	// phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound
@@ -187,6 +226,9 @@ class StripePaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		$this->sut = new StripePaymentDataCompat();
 		$this->sut->init( $this->gateway_payment_data );
 		$this->sut->register();
+
+		// The Stripe plugin's own gateways, whose payments get the plugin's transaction mode.
+		$this->register_payment_gateways( new \WC_Stripe_Payment_Gateway( 'stripe' ), new \WC_Stripe_UPE_Payment_Method( 'stripe_sepa_debit' ) );
 	}
 
 	/**
@@ -692,6 +734,46 @@ class StripePaymentDataCompatTest extends FraudProtectionUnitTestCase {
 		);
 
 		$this->assertSame( PaymentMode::Live->value, $result->to_array()['transaction_mode'] );
+	}
+
+	/**
+	 * @testdox Reports the Stripe plugin's mode for its own payment method gateways.
+	 */
+	public function test_includes_mode_for_stripe_payment_method_gateway(): void {
+		WC_Stripe_Mode_Stub::set_live( false );
+
+		$result = $this->resolve( new PaymentMethodData( 'stripe_sepa_debit' ), array() );
+
+		$this->assertSame( PaymentMode::Test->value, $result->to_array()['transaction_mode'] );
+	}
+
+	/**
+	 * @testdox Reports an unknown mode for a gateway with a Stripe-like ID that the Stripe plugin doesn't own.
+	 * @dataProvider not_stripe_plugin_gateway_provider
+	 *
+	 * @param bool $registered Whether a gateway with the ID is registered at all.
+	 */
+	public function test_unknown_mode_for_gateway_not_owned_by_stripe_plugin( bool $registered ): void {
+		WC_Stripe_Mode_Stub::set_live( false );
+		if ( $registered ) {
+			$this->register_payment_gateways( new \WC_Stripe_Payment_Gateway( 'stripe' ), new FakeNativeGateway( 'stripe_cc', array() ) );
+		}
+
+		$result = $this->resolve( new PaymentMethodData( 'stripe_cc' ), array() );
+
+		$this->assertSame( PaymentMode::Unknown->value, $result->to_array()['transaction_mode'], "The Stripe plugin's test mode must not describe another plugin's payments" );
+	}
+
+	/**
+	 * Gateways with a Stripe-like ID that the Stripe plugin doesn't own.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public function not_stripe_plugin_gateway_provider(): array {
+		return array(
+			"another plugin's gateway" => array( true ),
+			'unregistered gateway'     => array( false ),
+		);
 	}
 
 	/**

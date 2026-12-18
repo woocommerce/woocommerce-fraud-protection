@@ -87,6 +87,8 @@ Older rows of the change-payment-method form can hold `subscriptions_change_paym
 
 Reads the posted Stripe payment method ID and fetches its details from the Stripe API through the gateway's own client. On the Add payment method form post, it resolves the payment method held by the posted setup intent, because that's the one Stripe saves. It reads the setup intent only in that request (while `woocommerce_add_payment_method_form_is_valid` is running): in the setup-intent AJAX request, a setup intent field can belong to an earlier intent.
 
+The transaction mode is the Stripe plugin's global one (`WC_Stripe_Mode`), so the layer reports it only when the registered gateway with the attempt's ID belongs to the Stripe plugin: an instance of `WC_Stripe_Payment_Gateway` or `WC_Stripe_UPE_Payment_Method`. Another plugin's gateway can also have a `stripe_*` ID; its attempts get `unknown`, so the test mode exemption never lifts automatic blocking for them. `RegisteredGateway` looks the gateway up; the WooPayments and PayPal Payments layers use it the same way.
+
 ### WooPaymentsPaymentDataCompat
 
 | | |
@@ -99,6 +101,8 @@ Reads the posted Stripe payment method ID and fetches its details from the Strip
 Resolves card and bank details through the WooPayments API. When WooPay is enabled, payment method IDs belong to the WooPay platform account and can't be read, so only the transaction mode and merchant identifier are resolved.
 
 On the Add payment method form post, it resolves the payment method held by the posted setup intent (`wcpay-setup-intent`), because that's the one WooPayments saves, and the browser can change the posted payment method ID after the setup-intent request.
+
+The transaction mode is WooPayments' global one (`WC_Payments::mode()`), so the layer reports it only when the registered gateway with the attempt's ID is an instance of `WC_Payment_Gateway_WCPay`, the class of the main gateway and of each payment method gateway. Another plugin's gateway with a `woocommerce_payments_*` ID gets `unknown`.
 
 ### SquarePaymentDataCompat
 
@@ -121,6 +125,8 @@ Reads card details from Square's posted fields, and the location ID and transact
 | Stands aside | Gateway (or `ppcp-gateway`) declares `fraud_protection_payment_data`, or PayPal Payments registers its own resolver |
 
 Resolves the PayPal merchant identifier, the transaction mode, and saved wallet data, for the checkout submissions and for the create-order, vault-order and setup-token requests that `PayPalCompat` verifies.
+
+The transaction mode is the plugin's global connection state (sandbox or production), so the layer reports it only when the class of the registered gateway with the attempt's ID is in the plugin's `WooCommerce\PayPalCommerce` namespace, as all its gateways are. Another plugin's gateway with a `ppcp-*` ID gets `unknown`.
 
 ### ExpressCheckoutScriptCompat
 
