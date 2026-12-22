@@ -482,6 +482,22 @@ class SessionVerifier {
 	}
 
 	/**
+	 * Store a session ID in the WC session for the next shortcode checkout order.
+	 *
+	 * A checkout submission that reuses the decision of an earlier verification of the same
+	 * attempt calls this, so that persist_session_id_to_order() gives its order the session ID
+	 * that the verification would have stored.
+	 *
+	 * @internal
+	 *
+	 * @param string $session_id The session ID that the earlier verification resolved.
+	 * @return void
+	 */
+	public function store_reused_session_id_in_session( string $session_id ): void {
+		$this->store_session_id_in_session( $session_id );
+	}
+
+	/**
 	 * Remove the session ID stored on an order.
 	 *
 	 * A block checkout that is not verified calls this, because WooCommerce can

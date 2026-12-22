@@ -18,6 +18,8 @@ use Automattic\WooCommerce\FraudProtection\SessionIdNormalizer;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\ApiClient;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\DecisionHandler;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\PaymentDataResolver;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\DuplicateCheckoutSubmissions;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Schemas\VerifyResult;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionDataCollector;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Sessions\SessionIdError;
 use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
@@ -76,7 +78,8 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		$this->sut->init(
 			$this->session_verifier,
 			$this->blocked_session_message,
-			$this->blackbox_script_handler
+			$this->blackbox_script_handler,
+			wc_get_container()->get( DuplicateCheckoutSubmissions::class )
 		);
 	}
 
@@ -183,7 +186,8 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 		$this->sut->init(
 			$this->session_verifier,
 			$this->blocked_session_message,
-			$this->make_blackbox_script_handler()
+			$this->make_blackbox_script_handler(),
+			wc_get_container()->get( DuplicateCheckoutSubmissions::class )
 		);
 		$this->sut->register();
 
@@ -412,8 +416,6 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	 * @testdox A Store API Pay for order request verifies with the session ID from its extension data.
 	 */
 	public function test_store_api_pay_for_order_request_verifies_with_extension_session_id(): void {
-		global $wp_rest_server;
-
 		$order = \WC_Helper_Order::create_order( 0 );
 		$order->set_status( 'pending' );
 		$order->save();
@@ -428,62 +430,7 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 				}
 			);
 
-		$bacs_settings = get_option( 'woocommerce_bacs_settings', null );
-		update_option( 'woocommerce_bacs_settings', array( 'enabled' => 'yes' ) );
-		WC()->payment_gateways()->init();
-
-		$this->sut->register();
-		add_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
-		// Build the routes again so they use the registered extension schema.
-		$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
-
-		$address = array(
-			'first_name' => $order->get_billing_first_name(),
-			'last_name'  => $order->get_billing_last_name(),
-			'address_1'  => $order->get_billing_address_1(),
-			'city'       => $order->get_billing_city(),
-			'state'      => $order->get_billing_state(),
-			'postcode'   => $order->get_billing_postcode(),
-			'country'    => $order->get_billing_country(),
-			'phone'      => '5555555555',
-			'email'      => $order->get_billing_email(),
-		);
-
-		try {
-			$request = new \WP_REST_Request( 'POST', '/wc/store/v1/checkout/' . $order->get_id() );
-			$request->set_query_params(
-				array(
-					'key'           => $order->get_order_key(),
-					'billing_email' => $order->get_billing_email(),
-				)
-			);
-			$request->set_header( 'Content-Type', 'application/json' );
-			$request->set_body(
-				(string) wp_json_encode(
-					array(
-						'billing_address'  => $address,
-						'shipping_address' => $address,
-						'payment_method'   => 'bacs',
-						'extensions'       => array(
-							'woocommerce/fraud-protection' => array( 'blackbox_session_id' => 'session-pay-for-order' ),
-						),
-					)
-				)
-			);
-
-			$response = rest_get_server()->dispatch( $request );
-		} finally {
-			remove_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
-			if ( null === $bacs_settings ) {
-				delete_option( 'woocommerce_bacs_settings' );
-			} else {
-				update_option( 'woocommerce_bacs_settings', $bacs_settings );
-			}
-			WC()->payment_gateways()->init();
-			remove_action( 'woocommerce_store_api_checkout_update_order_from_request', array( $this->sut, 'extract_request_data' ), 10 );
-			remove_action( 'woocommerce_store_api_checkout_order_processed', array( $this->sut, 'verify_and_block' ) );
-			$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
-		}
+		$response = $this->dispatch_pay_for_order_request( $order, 'session-pay-for-order' );
 
 		$this->assertSame(
 			array( array( 'session-pay-for-order', 'blocks_checkout', $order->get_id() ) ),
@@ -614,7 +561,7 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 			$this->createMock( PaymentDataResolver::class ),
 			new SessionIdNormalizer()
 		);
-		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler );
+		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler, wc_get_container()->get( DuplicateCheckoutSubmissions::class ) );
 
 		$product = \WC_Helper_Product::create_simple_product(
 			true,
@@ -1251,6 +1198,122 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * Pay an existing order through the Store API's `checkout/{id}` route, with the protector registered.
+	 *
+	 * @param \WC_Order $order      The order to pay, which must need payment.
+	 * @param string    $session_id The session ID in the request's extension data.
+	 * @return \WP_REST_Response The route's response.
+	 */
+	private function dispatch_pay_for_order_request( \WC_Order $order, string $session_id ): \WP_REST_Response {
+		global $wp_rest_server;
+
+		$bacs_settings = get_option( 'woocommerce_bacs_settings', null );
+		update_option( 'woocommerce_bacs_settings', array( 'enabled' => 'yes' ) );
+		WC()->payment_gateways()->init();
+
+		$this->sut->register();
+		add_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+		// Build the routes again so they use the registered extension schema.
+		$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		$detached       = $this->detach_other_protectors();
+
+		try {
+			$request = new \WP_REST_Request( 'POST', '/wc/store/v1/checkout/' . $order->get_id() );
+			$request->set_query_params(
+				array(
+					'key'           => $order->get_order_key(),
+					'billing_email' => $order->get_billing_email(),
+				)
+			);
+			$request->set_header( 'Content-Type', 'application/json' );
+			$request->set_body(
+				(string) wp_json_encode(
+					array(
+						'billing_address'  => $this->get_order_address( $order ),
+						'shipping_address' => $this->get_order_address( $order ),
+						'payment_method'   => 'bacs',
+						'extensions'       => array(
+							'woocommerce/fraud-protection' => array( 'blackbox_session_id' => $session_id ),
+						),
+					)
+				)
+			);
+
+			return rest_get_server()->dispatch( $request );
+		} finally {
+			remove_filter( 'woocommerce_store_api_disable_nonce_check', '__return_true' );
+			if ( null === $bacs_settings ) {
+				delete_option( 'woocommerce_bacs_settings' );
+			} else {
+				update_option( 'woocommerce_bacs_settings', $bacs_settings );
+			}
+			WC()->payment_gateways()->init();
+			remove_action( 'woocommerce_store_api_checkout_update_order_from_request', array( $this->sut, 'extract_request_data' ), 10 );
+			remove_action( 'woocommerce_store_api_checkout_order_processed', array( $this->sut, 'verify_and_block' ) );
+			foreach ( $detached as $callback ) {
+				add_action( $callback['hook'], $callback['function'], $callback['priority'], $callback['accepted_args'] );
+			}
+			$wp_rest_server = null; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+		}
+	}
+
+	/**
+	 * Remove the hooks of the other BlocksCheckoutProtector instances, such as the plugin's own,
+	 * so only the SUT handles a request.
+	 *
+	 * @return array<int, array{hook: string, function: callable, priority: int, accepted_args: int}> The removed callbacks, to add back.
+	 */
+	private function detach_other_protectors(): array {
+		global $wp_filter;
+
+		$detached = array();
+		foreach ( array( 'woocommerce_store_api_checkout_update_order_from_request', 'woocommerce_store_api_checkout_order_processed' ) as $hook ) {
+			if ( ! isset( $wp_filter[ $hook ] ) ) {
+				continue;
+			}
+			foreach ( $wp_filter[ $hook ]->callbacks as $priority => $callbacks ) {
+				foreach ( $callbacks as $callback ) {
+					$function = $callback['function'];
+					if ( is_array( $function ) && $function[0] instanceof BlocksCheckoutProtector && $function[0] !== $this->sut ) {
+						$detached[] = array(
+							'hook'          => $hook,
+							'function'      => $function,
+							'priority'      => (int) $priority,
+							'accepted_args' => (int) $callback['accepted_args'],
+						);
+					}
+				}
+			}
+		}
+
+		foreach ( $detached as $callback ) {
+			remove_action( $callback['hook'], $callback['function'], $callback['priority'] );
+		}
+
+		return $detached;
+	}
+
+	/**
+	 * Get an order's billing address in the format of a Store API request.
+	 *
+	 * @param \WC_Order $order The order.
+	 * @return array The address.
+	 */
+	private function get_order_address( \WC_Order $order ): array {
+		return array(
+			'first_name' => $order->get_billing_first_name(),
+			'last_name'  => $order->get_billing_last_name(),
+			'address_1'  => $order->get_billing_address_1(),
+			'city'       => $order->get_billing_city(),
+			'state'      => $order->get_billing_state(),
+			'postcode'   => $order->get_billing_postcode(),
+			'country'    => $order->get_billing_country(),
+			'phone'      => '5555555555',
+			'email'      => $order->get_billing_email(),
+		);
+	}
+
+	/**
 	 * Create a WP_REST_Request with checkout data.
 	 *
 	 * @param string|null $session_id The blackbox session ID, or null for no session_id.
@@ -1295,5 +1358,197 @@ class BlocksCheckoutProtectorTest extends FraudProtectionUnitTestCase {
 	private function set_request_data( array $request_data ): void {
 		$property = new \ReflectionProperty( BlocksCheckoutProtector::class, 'request_data' );
 		$property->setValue( $this->sut, $request_data );
+	}
+
+	/**
+	 * Calls that reached the service client of init_sut_with_service().
+	 *
+	 * @var int
+	 */
+	private int $service_verifications = 0;
+
+	/**
+	 * Give the protector a real session verifier and duplicate-submission keeper, with a service
+	 * client that blocks and returns the session ID it receives.
+	 */
+	private function init_sut_with_service(): void {
+		$api_client = $this->createMock( ApiClient::class );
+		$api_client->method( 'verify' )->willReturnCallback(
+			function ( string $session_id ): VerifyResult {
+				++$this->service_verifications;
+				return VerifyResult::create( FraudDecision::Block, $session_id );
+			}
+		);
+
+		$decision_handler = $this->createMock( DecisionHandler::class );
+		$decision_handler->method( 'prepare_verification' )->willReturn(
+			array(
+				'context'      => array(),
+				'matched_rule' => null,
+			)
+		);
+		$decision_handler->method( 'apply_decision' )->willReturn( FraudDecision::Block );
+
+		$session_verifier = new SessionVerifier();
+		$session_verifier->init(
+			$this->createMock( SessionDataCollector::class ),
+			$api_client,
+			$decision_handler,
+			$this->createMock( PaymentDataResolver::class ),
+			new SessionIdNormalizer()
+		);
+		$duplicate_submissions = new DuplicateCheckoutSubmissions();
+		$duplicate_submissions->init( new SessionIdNormalizer(), $session_verifier );
+		$duplicate_submissions->register();
+		$this->sut->init( $session_verifier, $this->blocked_session_message, $this->blackbox_script_handler, $duplicate_submissions );
+	}
+
+	/**
+	 * @testdox The same Store API checkout submission arriving twice is verified once, and both are blocked.
+	 */
+	public function test_repeated_submission_is_verified_once(): void {
+		$product = \WC_Helper_Product::create_simple_product();
+		WC()->cart->add_to_cart( $product->get_id() );
+		$this->init_sut_with_service();
+
+		$order    = \WC_Helper_Order::create_order();
+		$blocked  = 0;
+		$try_once = function () use ( $order, &$blocked ): void {
+			$this->sut->extract_request_data( $order, $this->create_mock_request( 'checkout-session', array( 'payment_method' => 'cheque' ) ) );
+			try {
+				$this->sut->verify_and_block( $order );
+			} catch ( RouteException $e ) {
+				++$blocked;
+			}
+		};
+
+		try {
+			$try_once();
+			$try_once();
+		} finally {
+			remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
+			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
+			WC()->cart->empty_cart();
+			$product->delete( true );
+		}
+
+		$this->assertSame( 1, $this->service_verifications, 'The repeated submission should not reach the service' );
+		$this->assertSame( 2, $blocked, 'Both submissions should be blocked' );
+	}
+
+	/**
+	 * @testdox A Store API request that pays an existing order doesn't keep its decision for a repeat.
+	 */
+	public function test_pay_for_order_request_does_not_keep_decision(): void {
+		$order = \WC_Helper_Order::create_order( 0 );
+		$order->set_status( 'pending' );
+		$order->save();
+		$this->init_sut_with_service();
+
+		try {
+			$first  = $this->dispatch_pay_for_order_request( $order, 'pay-session' );
+			$second = $this->dispatch_pay_for_order_request( $order, 'pay-session' );
+		} finally {
+			remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
+			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
+		}
+
+		$this->assertSame( array( 403, 403 ), array( $first->get_status(), $second->get_status() ), 'Both requests should be blocked: ' . wp_json_encode( $second->get_data() ) );
+		$this->assertSame( 2, $this->service_verifications, 'Both requests should be verified' );
+	}
+
+	/**
+	 * @testdox A Store API request that pays an existing order doesn't reuse the decision of a checkout submission with the same session ID.
+	 */
+	public function test_pay_for_order_request_does_not_reuse_checkout_decision(): void {
+		$order = \WC_Helper_Order::create_order( 0 );
+		$order->set_status( 'pending' );
+		$order->save();
+		$this->init_sut_with_service();
+
+		try {
+			$this->keep_checkout_decision_for( $order, 'shared-session' );
+			$response = $this->dispatch_pay_for_order_request( $order, 'shared-session' );
+		} finally {
+			remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
+			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
+		}
+
+		$this->assertSame( 403, $response->get_status(), 'The request should be blocked: ' . wp_json_encode( $response->get_data() ) );
+		$this->assertSame( 3, $this->service_verifications, 'The request should be verified' );
+	}
+
+	/**
+	 * @testdox A Store API request that pays an existing order doesn't reuse a decision that a concurrent checkout submission keeps while it is verified.
+	 */
+	public function test_pay_for_order_request_does_not_reuse_concurrent_checkout_decision(): void {
+		$order = \WC_Helper_Order::create_order( 0 );
+		$order->set_status( 'pending' );
+		$order->save();
+		// Only the keeper under test supplies kept decisions.
+		remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
+		$this->init_sut_with_service();
+		$transient_name = 'wc_fraud_protection_checkout_decision_' . md5( 'shared-session' );
+
+		try {
+			$this->keep_checkout_decision_for( $order, 'shared-session' );
+			$record = get_transient( $transient_name );
+			delete_transient( $transient_name );
+			// The concurrent checkout submission keeps its decision after this request used up the
+			// kept one, and before the kept decisions are looked up.
+			add_filter(
+				'woocommerce_fraud_protection_skip_session_verify',
+				function ( $supplied_decision ) use ( $transient_name, $record ) {
+					set_transient( $transient_name, $record, MINUTE_IN_SECONDS );
+					return $supplied_decision;
+				},
+				15
+			);
+
+			$response = $this->dispatch_pay_for_order_request( $order, 'shared-session' );
+		} finally {
+			remove_all_filters( 'woocommerce_fraud_protection_skip_session_verify' );
+			delete_transient( $transient_name );
+			WC()->session->set( SessionVerifier::ORDER_BLACKBOX_SESSION_ID_KEY, null );
+		}
+
+		$this->assertIsArray( $record, 'The checkout submission should keep its decision' );
+		$this->assertSame( 403, $response->get_status(), 'The request should be blocked: ' . wp_json_encode( $response->get_data() ) );
+		$this->assertSame( 3, $this->service_verifications, 'The request should be verified' );
+	}
+
+	/**
+	 * Verify a cart checkout submission whose details match a Store API request that pays the order,
+	 * so its decision is kept for that request's session ID.
+	 *
+	 * It first sends such a request with another session ID, to get the addresses as the route
+	 * passes them. Both verifications reach the service.
+	 *
+	 * @param \WC_Order $order      The order that the later request pays.
+	 * @param string    $session_id The session ID of the checkout submission.
+	 */
+	private function keep_checkout_decision_for( \WC_Order $order, string $session_id ): void {
+		$this->dispatch_pay_for_order_request( $order, 'other-session' );
+		$route_data = $this->get_request_data();
+
+		$checkout_order = \WC_Helper_Order::create_order();
+		$this->sut->extract_request_data(
+			$checkout_order,
+			$this->create_mock_request(
+				$session_id,
+				array(
+					'payment_method'   => 'bacs',
+					'billing_address'  => $route_data['billing_address'],
+					'shipping_address' => $route_data['shipping_address'],
+				)
+			)
+		);
+
+		try {
+			$this->sut->verify_and_block( $checkout_order );
+		} catch ( RouteException $e ) {
+			// The checkout submission is blocked; its decision is kept.
+			unset( $e );
+		}
 	}
 }
