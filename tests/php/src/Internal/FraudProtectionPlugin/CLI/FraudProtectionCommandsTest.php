@@ -9,6 +9,7 @@ namespace Automattic\WooCommerce\Tests\Internal\FraudProtectionPlugin\CLI;
 
 use Automattic\WooCommerce\FraudProtection\NativeIntegrationRegistry;
 use Automattic\WooCommerce\FraudProtection\Tests\FraudProtectionUnitTestCase;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\CLI\ConnectionCommands;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\CLI\CustomRulesCommands;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\CLI\FraudProtectionCommands;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\CLI\PaymentAttemptsCommands;
@@ -65,6 +66,9 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 
 	/** @var PaymentAttemptsCommands&\PHPUnit\Framework\MockObject\MockObject */
 	private $payment_attempts_commands;
+
+	/** @var ConnectionCommands&\PHPUnit\Framework\MockObject\MockObject */
+	private $connection_commands;
 
 	/** @var GatewayNativeSupport&\PHPUnit\Framework\MockObject\MockObject */
 	private $native_support;
@@ -149,6 +153,7 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 		$this->automatic_protection_updater  = $this->createMock( AutomaticProtectionSettingUpdater::class );
 		$this->custom_rules_commands         = $this->createMock( CustomRulesCommands::class );
 		$this->payment_attempts_commands     = $this->createMock( PaymentAttemptsCommands::class );
+		$this->connection_commands           = $this->createMock( ConnectionCommands::class );
 		$this->native_support                = $this->createMock( GatewayNativeSupport::class );
 		$this->native_support->method( 'get_declarations' )->willReturn( array() );
 		$this->sut = new FraudProtectionCommands();
@@ -162,7 +167,8 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 			$this->custom_rules_commands,
 			$this->payment_attempts_commands,
 			$this->native_support,
-			new ExtensionNativeSupport()
+			new ExtensionNativeSupport(),
+			$this->connection_commands
 		);
 	}
 
@@ -205,6 +211,7 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 		$this->merchant_facing_features_gate->method( 'is_enabled' )->willReturn( false );
 		$this->custom_rules_commands->expects( $this->never() )->method( 'register_commands' );
 		$this->payment_attempts_commands->expects( $this->never() )->method( 'register_commands' );
+		$this->connection_commands->expects( $this->once() )->method( 'register_commands' );
 
 		$this->sut->register();
 		$this->assertArrayHasKey( 'after_wp_load', $this->wp_cli_hooks );
@@ -413,7 +420,7 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 		);
 		$extension_native_support = $this->createMock( ExtensionNativeSupport::class );
 		$extension_native_support->method( 'get_declarations' )->willReturn( array( 'my-extension' => array( 'change_payment_method' ) ) );
-		$this->sut->init( $this->schema_manager, $this->session_event_pruner, wc_get_container()->get( LegacyProxy::class ), $this->merchant_facing_features_gate, $this->automatic_protection, $this->automatic_protection_updater, $this->custom_rules_commands, $this->payment_attempts_commands, $native_support, $extension_native_support );
+		$this->sut->init( $this->schema_manager, $this->session_event_pruner, wc_get_container()->get( LegacyProxy::class ), $this->merchant_facing_features_gate, $this->automatic_protection, $this->automatic_protection_updater, $this->custom_rules_commands, $this->payment_attempts_commands, $native_support, $extension_native_support, $this->connection_commands );
 
 		$this->sut->native_integrations_list( array(), array( 'format' => 'table' ) );
 
@@ -509,7 +516,7 @@ class FraudProtectionCommandsTest extends FraudProtectionUnitTestCase {
 				'shared'       => array( 'fraud_protection_checkout', 'change_payment_method' ),
 			)
 		);
-		$this->sut->init( $this->schema_manager, $this->session_event_pruner, wc_get_container()->get( LegacyProxy::class ), $this->merchant_facing_features_gate, $this->automatic_protection, $this->automatic_protection_updater, $this->custom_rules_commands, $this->payment_attempts_commands, $native_support, $extension_native_support );
+		$this->sut->init( $this->schema_manager, $this->session_event_pruner, wc_get_container()->get( LegacyProxy::class ), $this->merchant_facing_features_gate, $this->automatic_protection, $this->automatic_protection_updater, $this->custom_rules_commands, $this->payment_attempts_commands, $native_support, $extension_native_support, $this->connection_commands );
 
 		$this->sut->native_integrations_list(
 			array(),

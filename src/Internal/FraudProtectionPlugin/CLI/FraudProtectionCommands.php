@@ -88,6 +88,13 @@ class FraudProtectionCommands {
 	private PaymentAttemptsCommands $payment_attempts_commands;
 
 	/**
+	 * Connection commands.
+	 *
+	 * @var ConnectionCommands
+	 */
+	private ConnectionCommands $connection_commands;
+
+	/**
 	 * Native gateway support lookup.
 	 *
 	 * @var GatewayNativeSupport
@@ -116,6 +123,7 @@ class FraudProtectionCommands {
 	 * @param PaymentAttemptsCommands           $payment_attempts_commands    Payment attempts commands.
 	 * @param GatewayNativeSupport              $native_support               Native gateway support lookup.
 	 * @param ExtensionNativeSupport            $extension_native_support     Native extension support lookup.
+	 * @param ConnectionCommands                $connection_commands          Connection commands.
 	 */
 	final public function init(
 		SchemaManager $schema_manager,
@@ -127,7 +135,8 @@ class FraudProtectionCommands {
 		CustomRulesCommands $custom_rules_commands,
 		PaymentAttemptsCommands $payment_attempts_commands,
 		GatewayNativeSupport $native_support,
-		ExtensionNativeSupport $extension_native_support
+		ExtensionNativeSupport $extension_native_support,
+		ConnectionCommands $connection_commands
 	): void {
 		$this->schema_manager                = $schema_manager;
 		$this->session_event_pruner          = $session_event_pruner;
@@ -139,6 +148,7 @@ class FraudProtectionCommands {
 		$this->payment_attempts_commands     = $payment_attempts_commands;
 		$this->native_support                = $native_support;
 		$this->extension_native_support      = $extension_native_support;
+		$this->connection_commands           = $connection_commands;
 	}
 
 	/**
@@ -231,6 +241,8 @@ class FraudProtectionCommands {
 			array( $this, 'sessions_prune' ),
 			array( 'shortdesc' => __( 'Deprecated. Use "wp wc fraud-protection payment-attempts prune".', 'woocommerce-fraud-protection' ) )
 		);
+
+		$this->connection_commands->register_commands();
 
 		if ( $this->merchant_facing_features_gate->is_enabled() ) {
 			$this->payment_attempts_commands->register_commands();

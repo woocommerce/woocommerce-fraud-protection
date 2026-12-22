@@ -720,6 +720,17 @@ fetch( '/wp-json/wc/store/v1/checkout', {
 
 `wp wc fraud-protection status` shows the plugin's local status.
 
+`wp wc fraud-protection connection create --user=<admin>` connects the site to WordPress.com, which the plugin needs to analyze payment attempts. It creates a site connection, without connecting a user account. Connecting accepts the [WordPress.com Terms of Service](https://wordpress.com/tos/) on behalf of the site owner, so the command asks for confirmation first; pass `--yes` to accept without the prompt. WordPress.com must be able to reach the site.
+
+`wp wc fraud-protection connection status` checks the connection with WordPress.com and shows its `status`, `type` and `site_id`. The status is `connected`, `unconfirmed` (the site has connection data, but WordPress.com rejected it or couldn't be reached) or `not_connected`. Use `--field=status` in scripts:
+
+```bash
+$ wp wc fraud-protection connection status --field=status
+connected
+```
+
+`wp wc fraud-protection connection delete --user=<admin>` disconnects the site. The connection is shared, so this also stops the other plugins that use it, such as Jetpack or WooPayments, and disconnects every user account. The command lists the affected plugins and users and asks for confirmation; pass `--yes` to skip the prompt. To replace a connection that stays `unconfirmed`, run `connection delete` and then `connection create`; users have to connect their accounts again. Don't run it on a copy of another site, because it can disconnect the original.
+
 `wp wc fraud-protection native-integrations list` lists the feature declarations of the registered gateways, then the integration declarations registered through `woocommerce_fraud_protection_register_native_integrations`, with one row per declared feature or integration:
 
 | Field | Value |
