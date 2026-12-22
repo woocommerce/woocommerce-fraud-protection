@@ -1,0 +1,93 @@
+<?php
+/**
+ * PHPStan stubs for the Jetpack Connection package bundled with WooCommerce.
+ *
+ * Only the members used by the plugin are declared.
+ */
+
+namespace Automattic\Jetpack {
+	class Constants {
+		/**
+		 * @param string $name Constant name.
+		 * @return mixed The value, or null when the constant is not defined.
+		 */
+		public static function get_constant( $name ) {}
+	}
+}
+
+namespace Automattic\Jetpack\Connection {
+	class Manager {
+		/**
+		 * @param ?string $plugin_slug Slug of the plugin using the connection.
+		 */
+		public function __construct( $plugin_slug = null ) {}
+
+		/**
+		 * @return bool
+		 */
+		public function is_connected() {}
+
+		/**
+		 * @param bool $tos_agree Whether the user agreed to the terms of service.
+		 * @param bool $force     Whether a user asked for this attempt.
+		 * @return bool|\WP_Error
+		 */
+		public function try_registration( $tos_agree = true, $force = false ) {}
+
+		/**
+		 * @return Tokens
+		 */
+		public function get_tokens() {}
+
+		/**
+		 * @param bool $disconnect_wpcom         Whether to tell WordPress.com.
+		 * @param bool $ignore_connected_plugins Whether to disconnect even if other plugins use the connection.
+		 * @return false|void
+		 */
+		public function disconnect_site( $disconnect_wpcom = true, $ignore_connected_plugins = true ) {}
+
+		/**
+		 * @return array|\WP_Error
+		 */
+		public function get_connected_plugins() {}
+
+		/**
+		 * @param string $capability Capability that the users must have.
+		 * @param ?int   $limit      Maximum number of users.
+		 * @return \WP_User[]
+		 */
+		public function get_connected_users( $capability = 'any', $limit = null ) {}
+	}
+
+	class External_Storage {
+		/**
+		 * @param string $key Option name.
+		 * @return mixed The value, or null when the external storage doesn't supply it.
+		 */
+		public static function get_value( $key ) {}
+	}
+
+	class Tokens {
+		/**
+		 * @return bool|\WP_Error
+		 */
+		public function validate_blog_token() {}
+	}
+}
+
+namespace {
+	class Jetpack_Options {
+		/**
+		 * @param string $name          Option name.
+		 * @param mixed  $default_value Value returned when the option is not set.
+		 * @return mixed
+		 */
+		public static function get_option( $name, $default_value = false ) {}
+
+		/**
+		 * @param string|string[] $names Option names.
+		 * @return bool
+		 */
+		public static function delete_option( $names ) {}
+	}
+}

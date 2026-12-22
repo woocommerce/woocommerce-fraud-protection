@@ -113,6 +113,9 @@ These commands are available whatever the gates say:
 | Command | Purpose |
 |---------|---------|
 | `wp wc fraud-protection status` | Local status: version, installation type, merchant-facing features and automatic blocking status, source and opt-out date, Jetpack blog ID, schema versions and install state, tables, database charset and collation, next pruning action |
+| `wp wc fraud-protection connection create` | Connect the site to WordPress.com with a Jetpack site connection, without a user connection. Needs `--user` with an administrator. Asks to accept the [WordPress.com Terms of Service](https://wordpress.com/tos/), which `--yes` skips. When the site already has connection data, only checks it with WordPress.com. Fails when WordPress.com doesn't confirm that the connection works. |
+| `wp wc fraud-protection connection status` | Connection status (`connected`, `unconfirmed` or `not_connected`), type and WordPress.com site ID. Checks the connection with WordPress.com. Accepts `--fields`, `--field` and `--format` (`table`, `json` or `yaml`). |
+| `wp wc fraud-protection connection delete` | Disconnect the site, which affects every plugin and connected user. Lists them in a warning and asks for confirmation, which `--yes` skips. Needs `--user` with an administrator. |
 | `wp wc fraud-protection native-integrations list` | Native integrations declared by gateways and extensions, one row per declaration. `--id` prints only those declared under one gateway ID or plugin slug; `--fields` and `--format` (`table`, `csv`, `json`, `yaml` or `count`) work as usual. See the [API reference](../api-reference.md#wp-cli). |
 | `wp wc fraud-protection automatic-protection set <state>` | Set automatic blocking to `enabled` or `disabled`, or to `default`, which deletes the stored setting and its dates |
 | `wp wc fraud-protection merchant-facing-features set <state>` | Set the merchant-facing features to `enabled` or `disabled`, or to `default`, which deletes the option |
@@ -135,8 +138,12 @@ The data commands follow the merchant-facing gate, like the settings pages that 
 
 How they behave:
 
-- `PaymentAttemptsCommands` and `CustomRulesCommands` implement them, with `CommandOutput` for the shared parts. They call WP-CLI through `LegacyProxy`, so the tests can intercept it.
-- Each one checks `SchemaManager::is_schema_installed()` first, and fails with a pointer to `database install` when it isn't installed.
+- `ConnectionCommands` implements the `connection` commands. Their names don't mention Jetpack, so that they stay valid if other kinds of connection are added; `status` reports the kind in `type`. They get the connection manager through `LegacyProxy`, so the tests can replace it. `status` always exits with success; scripts read `--field=status`.
+- To replace an `unconfirmed` connection, run `connection delete` and then `connection create`, because `create` keeps existing connection data. Jetpack ignores whether WordPress.com accepted the disconnection and removes the local tokens anyway; `delete` then removes the site ID too, also when it was left by an earlier disconnection. User connections aren't restored.
+- A host can supply the site ID and token through Jetpack's `External_Storage`, which takes priority over the database, and the `JETPACK_BLOG_TOKEN` constant supplies a token too. `delete` refuses to run in both cases: disconnecting would revoke the token at WordPress.com and leave the site using it.
+- Put `--user` before the command name in examples and messages. With `WP_CLI_STRICT_ARGS_MODE` set, WP-CLI rejects global arguments after it.
+- `PaymentAttemptsCommands` and `CustomRulesCommands` implement the data commands, with `CommandOutput` for the shared parts. They call WP-CLI through `LegacyProxy`, so the tests can intercept it.
+- Each data command checks `SchemaManager::is_schema_installed()` first, and fails with a pointer to `database install` when it isn't installed.
 - Lists accept `--fields`, `--field`, `--orderby`, `--order` (default `desc`), `--limit` (default 20) and `--format` (`table`, `csv`, `json`, `yaml`, `ids` or `count`, which ignores `--limit`). `get` accepts `table`, `json` and `yaml`. Times are in UTC.
 - `payment-attempts list` reads in pages bounded by the latest attempt ID when the read started, so attempts recorded during the read don't shift later pages.
 - The `delete` commands show what matched (a count of attempts, or a table of rules) and ask for confirmation, which `--yes` skips. A value that matches nothing gets a warning. They delete only what they matched before asking, attempts in batches of 100, and exit with an error when a value matched nothing or a deletion failed.
@@ -187,6 +194,6 @@ When WooCommerce is older than 9.8 or `vendor/autoload.php` is missing, the plug
 
 Caching and optimization plugins can delay, minify or copy the plugin's script tags. By default, the shared script tags carry `nowprocket` and `data-no-minify` for WP Rocket and `nitro-exclude` for NitroPack. The [`woocommerce_fraud_protection_script_attributes`](../api-reference.md#woocommerce_fraud_protection_script_attributes) filter replaces that list, so a site can add another plugin's opt-out attribute, or return an empty array to drop the opt-outs (see [Browser scripts](browser-scripts.md#caching-and-optimization-plugins)).
 
-Without a Jetpack connection, the plugin loads but doesn't load its browser scripts or reach the service. Automated decisions fail open; merchant rules still apply, and attempts are still recorded, with the `verify_error` trigger when no rule matched.
+Without a Jetpack connection, the plugin loads but doesn't load its browser scripts or reach the service. Automated decisions fail open; merchant rules still apply, and attempts are still recorded, with the `verify_error` trigger when no rule matched. The plugin doesn't create the connection by itself; run `wp --user=<admin> wc fraud-protection connection create` on a site that doesn't have one.
 
 The [README](../../README.md#releases) describes the release process.
