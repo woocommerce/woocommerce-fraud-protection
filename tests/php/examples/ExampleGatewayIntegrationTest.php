@@ -29,6 +29,7 @@ use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\GatewayNativeSu
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\PaymentDataResolver;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\BlocksCheckoutProtector;
 use Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\DuplicateCheckoutSubmissions;
 use Automattic\WooCommerce\Proxies\LegacyProxy;
 
 /**
@@ -409,7 +410,7 @@ class ExampleGatewayIntegrationTest extends FraudProtectionUnitTestCase {
 			}
 		);
 		$protector = new BlocksCheckoutProtector();
-		$protector->init( $checkout_verifier, new BlockedSessionMessage(), $this->make_blackbox_script_handler() );
+		$protector->init( $checkout_verifier, new BlockedSessionMessage(), $this->make_blackbox_script_handler(), wc_get_container()->get( DuplicateCheckoutSubmissions::class ) );
 		$order = \WC_Helper_Order::create_order();
 
 		$protector->extract_request_data( $order, $request );

@@ -71,6 +71,16 @@ class BlocksCheckoutProtector {
 	private array $request_data = array();
 
 	/**
+	 * Whether the current request pays an existing order, through the Store API's
+	 * `checkout/{id}` route, rather than checking out the cart.
+	 *
+	 * Set in extract_request_data() with the request data.
+	 *
+	 * @var bool
+	 */
+	private bool $pays_existing_order = false;
+
+	/**
 	 * Blackbox script handler, asked for the shared scripts at enqueue time.
 	 *
 	 * @var BlackboxScriptHandler
@@ -78,22 +88,32 @@ class BlocksCheckoutProtector {
 	private BlackboxScriptHandler $blackbox_script_handler;
 
 	/**
+	 * Keeper of the decisions for checkout submissions that arrive twice.
+	 *
+	 * @var DuplicateCheckoutSubmissions
+	 */
+	private DuplicateCheckoutSubmissions $duplicate_submissions;
+
+	/**
 	 * Initialize with dependencies.
 	 *
 	 * @internal
 	 *
-	 * @param SessionVerifier       $session_verifier        The session verifier instance.
-	 * @param BlockedSessionMessage $blocked_session_message The blocked-session message generator.
-	 * @param BlackboxScriptHandler $blackbox_script_handler The shared Blackbox script handler.
+	 * @param SessionVerifier              $session_verifier        The session verifier instance.
+	 * @param BlockedSessionMessage        $blocked_session_message The blocked-session message generator.
+	 * @param BlackboxScriptHandler        $blackbox_script_handler The shared Blackbox script handler.
+	 * @param DuplicateCheckoutSubmissions $duplicate_submissions   Keeper of the decisions for repeated submissions.
 	 */
 	final public function init(
 		SessionVerifier $session_verifier,
 		BlockedSessionMessage $blocked_session_message,
-		BlackboxScriptHandler $blackbox_script_handler
+		BlackboxScriptHandler $blackbox_script_handler,
+		DuplicateCheckoutSubmissions $duplicate_submissions
 	): void {
 		$this->session_verifier        = $session_verifier;
 		$this->blocked_session_message = $blocked_session_message;
 		$this->blackbox_script_handler = $blackbox_script_handler;
+		$this->duplicate_submissions   = $duplicate_submissions;
 	}
 
 	/**
@@ -140,6 +160,9 @@ class BlocksCheckoutProtector {
 			'extensions'        => $request->get_param( 'extensions' ),
 		);
 
+		// Only the route that pays an existing order has the order ID in its path.
+		$this->pays_existing_order = isset( $request->get_url_params()['id'] );
+
 		$session_id_error = self::get_submitted_session_id_error( $this->request_data['extensions'] );
 		if ( null !== $session_id_error ) {
 			$this->request_data[ SessionIdError::FIELD ] = $session_id_error;
@@ -163,6 +186,9 @@ class BlocksCheckoutProtector {
 	 * The cart answers for those already, so an order is skipped only when the cart
 	 * needs no payment either.
 	 *
+	 * The decision of a cart checkout is kept for the same submission arriving again. A request
+	 * that pays an existing order neither reuses nor keeps one (see DuplicateCheckoutSubmissions).
+	 *
 	 * Fail-open: If session_id is empty, verify is still called (Blackbox/server
 	 * decides). SessionVerifier handles all internal errors and returns ALLOW.
 	 *
@@ -181,12 +207,21 @@ class BlocksCheckoutProtector {
 			return;
 		}
 
-		$decision = $this->session_verifier->verify_session(
-			$this->get_submitted_session_id(),
+		$session_id = $this->get_submitted_session_id();
+		$verify     = fn(): FraudDecision => $this->session_verifier->verify_session(
+			$session_id,
 			self::SOURCE,
 			$order->get_id(),
 			$this->request_data
 		);
+
+		// Paying an existing order is a new attempt for that order: it neither reuses
+		// nor keeps the decision of a checkout submission.
+		$decision = $this->pays_existing_order ? $this->duplicate_submissions->verify_without_reuse( $session_id, $verify ) : $verify();
+
+		if ( ! $this->pays_existing_order ) {
+			$this->duplicate_submissions->keep_decision( self::SOURCE, $session_id, $decision, $this->request_data );
+		}
 
 		if ( FraudDecision::Block === $decision ) {
 			throw new RouteException(

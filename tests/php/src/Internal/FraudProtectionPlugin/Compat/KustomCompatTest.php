@@ -14,6 +14,7 @@ use Automattic\WooCommerce\FraudProtection\Tests\FraudProtectionUnitTestCase;
 use Automattic\WooCommerce\FraudProtection\Tests\Support\FakeNativeGateway;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\GatewayNativeSupport;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Compat\KustomCompat;
+use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\DuplicateCheckoutSubmissions;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\Protectors\ShortcodeCheckoutProtector;
 use Automattic\WooCommerce\StoreApi\Schemas\ExtendSchema;
 use Automattic\WooCommerce\StoreApi\Schemas\V1\CartSchema;
@@ -49,7 +50,8 @@ class KustomCompatTest extends FraudProtectionUnitTestCase {
 		$protector->init(
 			$this->createMock( SessionVerifier::class ),
 			$this->createMock( BlockedSessionMessage::class ),
-			$handler
+			$handler,
+			$this->createMock( DuplicateCheckoutSubmissions::class )
 		);
 
 		$this->sut = new KustomCompat();
