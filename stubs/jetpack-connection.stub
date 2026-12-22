@@ -5,6 +5,16 @@
  * Only the members used by the plugin are declared.
  */
 
+namespace Automattic\Jetpack {
+	class Constants {
+		/**
+		 * @param string $name Constant name.
+		 * @return mixed The value, or null when the constant is not defined.
+		 */
+		public static function get_constant( $name ) {}
+	}
+}
+
 namespace Automattic\Jetpack\Connection {
 	class Manager {
 		/**
@@ -47,6 +57,14 @@ namespace Automattic\Jetpack\Connection {
 		 * @return \WP_User[]
 		 */
 		public function get_connected_users( $capability = 'any', $limit = null ) {}
+	}
+
+	class External_Storage {
+		/**
+		 * @param string $key Option name.
+		 * @return mixed The value, or null when the external storage doesn't supply it.
+		 */
+		public static function get_value( $key ) {}
 	}
 
 	class Tokens {

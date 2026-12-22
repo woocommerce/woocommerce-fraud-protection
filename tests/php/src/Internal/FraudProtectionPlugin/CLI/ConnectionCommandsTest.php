@@ -7,8 +7,11 @@ declare( strict_types = 1 );
 
 namespace Automattic\WooCommerce\Tests\Internal\FraudProtectionPlugin\CLI;
 
+use Automattic\Jetpack\Connection\External_Storage;
 use Automattic\Jetpack\Connection\Manager;
+use Automattic\Jetpack\Connection\Storage_Provider_Interface;
 use Automattic\Jetpack\Connection\Tokens;
+use Automattic\Jetpack\Constants;
 use Automattic\WooCommerce\FraudProtection\Tests\FraudProtectionUnitTestCase;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\CLI\CommandOutput;
 use Automattic\WooCommerce\Internal\FraudProtectionPlugin\CLI\ConnectionCommands;
@@ -127,6 +130,12 @@ class ConnectionCommandsTest extends FraudProtectionUnitTestCase {
 	public function tearDown(): void {
 		Formatter::$calls = array();
 		wp_set_current_user( 0 );
+		Constants::clear_single_constant( 'JETPACK_BLOG_TOKEN' );
+		if ( class_exists( External_Storage::class ) ) {
+			$provider = new \ReflectionProperty( External_Storage::class, 'provider' );
+			$provider->setAccessible( true );
+			$provider->setValue( null, null );
+		}
 
 		parent::tearDown();
 	}
@@ -172,6 +181,7 @@ class ConnectionCommandsTest extends FraudProtectionUnitTestCase {
 	 * @testdox Connects a site that is not connected and reports its site ID.
 	 */
 	public function test_create_connects_site(): void {
+		$this->tokens->method( 'validate_blog_token' )->willReturn( true );
 		$this->log_in_as( 'administrator' );
 		$this->manager->method( 'is_connected' )->willReturn( false );
 		$this->manager->expects( $this->once() )
@@ -208,6 +218,7 @@ class ConnectionCommandsTest extends FraudProtectionUnitTestCase {
 		$this->log_in_as( 'administrator' );
 		$this->decline = true;
 		$this->mock_jetpack_blog_id( 12345 );
+		$this->tokens->method( 'validate_blog_token' )->willReturn( true );
 		$this->manager->method( 'is_connected' )->willReturn( false );
 		$this->manager->expects( $this->once() )->method( 'try_registration' )->willReturn( true );
 
@@ -218,6 +229,7 @@ class ConnectionCommandsTest extends FraudProtectionUnitTestCase {
 	 * @testdox Does not register again a site that is already connected.
 	 */
 	public function test_create_keeps_existing_connection(): void {
+		$this->tokens->method( 'validate_blog_token' )->willReturn( true );
 		$this->mock_jetpack_blog_id( 12345 );
 		$this->manager->method( 'is_connected' )->willReturn( true );
 		$this->manager->expects( $this->never() )->method( 'try_registration' );
@@ -225,6 +237,34 @@ class ConnectionCommandsTest extends FraudProtectionUnitTestCase {
 		$this->assertTrue( self::run_command( fn() => $this->sut->create( array(), array() ) ) );
 		$this->assertSame( array( array( 'success', 'The site is already connected. Site ID: 12345.' ) ), $this->output );
 		$this->assertNull( $this->confirmed, 'There is nothing to accept when the site is already connected' );
+	}
+
+	/**
+	 * @testdox Exits with an error when WordPress.com does not confirm an existing connection.
+	 */
+	public function test_create_reports_existing_connection_that_does_not_work(): void {
+		$this->mock_jetpack_blog_id( 12345 );
+		$this->manager->method( 'is_connected' )->willReturn( true );
+		$this->manager->expects( $this->never() )->method( 'try_registration' );
+		$this->tokens->method( 'validate_blog_token' )->willReturn( false );
+
+		$this->assertFalse( self::run_command( fn() => $this->sut->create( array(), array() ) ) );
+		$this->assertStringStartsWith( 'The site already has connection data. WordPress.com did not confirm', $this->output[0][1] );
+		$this->assertStringContainsString( 'connection delete', $this->output[0][1] );
+	}
+
+	/**
+	 * @testdox Exits with an error when WordPress.com does not confirm a new connection.
+	 */
+	public function test_create_reports_new_connection_that_does_not_work(): void {
+		$this->log_in_as( 'administrator' );
+		$this->mock_jetpack_blog_id( 12345 );
+		$this->manager->method( 'is_connected' )->willReturn( false );
+		$this->manager->method( 'try_registration' )->willReturn( true );
+		$this->tokens->method( 'validate_blog_token' )->willReturn( false );
+
+		$this->assertFalse( self::run_command( fn() => $this->sut->create( array(), array() ) ) );
+		$this->assertStringStartsWith( 'The site was registered with WordPress.com, but', $this->output[0][1] );
 	}
 
 	/**
@@ -436,6 +476,51 @@ class ConnectionCommandsTest extends FraudProtectionUnitTestCase {
 
 		$this->assertFalse( $completed );
 		$this->assertStringContainsString( 'site ID could not be removed', end( $this->output )[1] );
+	}
+
+	/**
+	 * @testdox Does not disconnect a site whose connection data is not in the database, and does not suggest it.
+	 *
+	 * @testWith ["constant", "JETPACK_BLOG_TOKEN"]
+	 *           ["host", "hosting environment"]
+	 *
+	 * @param string $source  Source of the connection data.
+	 * @param string $message Text expected in the messages.
+	 */
+	public function test_external_connection_data_is_not_deleted( string $source, string $message ): void {
+		$this->log_in_as( 'administrator' );
+		\Jetpack_Options::update_option( 'id', 12345 );
+		if ( 'constant' === $source ) {
+			Constants::set_constant( 'JETPACK_BLOG_TOKEN', 'abc.def' );
+		} else {
+			$this->register_host_storage();
+		}
+		$this->manager->method( 'is_connected' )->willReturn( true );
+		$this->manager->expects( $this->never() )->method( 'disconnect_site' );
+		$this->tokens->method( 'validate_blog_token' )->willReturn( false );
+
+		$this->assertFalse( self::run_command( fn() => $this->sut->delete( array(), array( 'yes' => true ) ) ) );
+		$this->assertStringStartsWith( 'Nothing was changed.', $this->output[0][1] );
+		$this->assertStringContainsString( $message, $this->output[0][1] );
+
+		$this->sut->status( array(), array() );
+		$this->assertStringContainsString( $message, $this->output[1][1] );
+		$this->assertStringNotContainsString( 'connection delete', $this->output[1][1] );
+	}
+
+	/**
+	 * Supply the connection data from the hosting environment.
+	 */
+	private function register_host_storage(): void {
+		if ( ! class_exists( External_Storage::class ) ) {
+			$this->markTestSkipped( 'This WooCommerce version bundles a Jetpack Connection package without external storage.' );
+		}
+
+		$provider = $this->createMock( Storage_Provider_Interface::class );
+		$provider->method( 'is_available' )->willReturn( true );
+		$provider->method( 'should_handle' )->willReturn( true );
+		$provider->method( 'get' )->willReturnMap( array( array( 'id', 12345 ), array( 'blog_token', 'abc.def' ) ) );
+		External_Storage::register_provider( $provider );
 	}
 
 	/**

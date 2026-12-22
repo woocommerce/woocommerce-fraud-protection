@@ -7,7 +7,9 @@ declare( strict_types=1 );
 
 namespace Automattic\WooCommerce\Internal\FraudProtectionPlugin\CLI;
 
+use Automattic\Jetpack\Connection\External_Storage;
 use Automattic\Jetpack\Connection\Manager as Jetpack_Connection_Manager;
+use Automattic\Jetpack\Constants;
 use Automattic\WooCommerce\Proxies\LegacyProxy;
 
 defined( 'ABSPATH' ) || exit;
@@ -96,7 +98,7 @@ class ConnectionCommands {
 			),
 			sprintf(
 				/* translators: %s: URL of the WordPress.com Terms of Service. */
-				__( "Creates a site connection through Jetpack, without connecting any user account. The Jetpack plugin isn't needed. Does nothing when the site is already connected.\n\nConnecting accepts the WordPress.com Terms of Service (%s) on behalf of the site owner, and sends WordPress.com details of the site, such as its address and name, and the email address of the user given with --user.\n\nWordPress.com must be able to reach the site. Run the command as an administrator with the global --user argument.\n\n## EXAMPLES\n\n    wp wc fraud-protection connection create --user=admin\n    wp wc fraud-protection connection create --user=admin --yes", 'woocommerce-fraud-protection' ),
+				__( "Creates a site connection through Jetpack, without connecting any user account. The Jetpack plugin isn't needed. Does nothing when the site is already connected.\n\nConnecting accepts the WordPress.com Terms of Service (%s) on behalf of the site owner, and sends WordPress.com details of the site, such as its address and name, and the email address of the user given with --user.\n\nWordPress.com must be able to reach the site. Run the command as an administrator with the global --user argument, placed before the command name.\n\n## EXAMPLES\n\n    wp --user=admin wc fraud-protection connection create\n    wp --user=admin wc fraud-protection connection create --yes", 'woocommerce-fraud-protection' ),
 				self::TERMS_URL
 			)
 		);
@@ -119,7 +121,7 @@ class ConnectionCommands {
 					'optional'    => true,
 				),
 			),
-			__( "The connection is shared by all the plugins that use Jetpack or WordPress.com services, such as Jetpack and WooPayments. Disconnecting the site stops those services and disconnects every user account. Creating the connection again doesn't reconnect the user accounts.\n\nTo replace a connection that doesn't work, run this command and then \"wp wc fraud-protection connection create\". The connection data is removed from the site even if WordPress.com can't be told about it.\n\nDon't run it on a copy of another site, such as a staging site, that still has the connection data of the original: it can disconnect the original site.\n\nRun the command as an administrator with the global --user argument.\n\n## EXAMPLES\n\n    wp wc fraud-protection connection delete --user=admin", 'woocommerce-fraud-protection' )
+			__( "The connection is shared by all the plugins that use Jetpack or WordPress.com services, such as Jetpack and WooPayments. Disconnecting the site stops those services and disconnects every user account. Creating the connection again doesn't reconnect the user accounts.\n\nTo replace a connection that doesn't work, run this command and then \"wp wc fraud-protection connection create\". The connection data is removed from the site even if WordPress.com can't be told about it.\n\nThe command stops without changing anything when the hosting environment or the JETPACK_BLOG_TOKEN constant supplies the connection data, because it can't remove that data.\n\nDon't run it on a copy of another site, such as a staging site, that still has the connection data of the original: it can disconnect the original site.\n\nRun the command as an administrator with the global --user argument, placed before the command name.\n\n## EXAMPLES\n\n    wp --user=admin wc fraud-protection connection delete", 'woocommerce-fraud-protection' )
 		);
 	}
 
@@ -140,6 +142,12 @@ class ConnectionCommands {
 		}
 
 		if ( $manager->is_connected() ) {
+			$check = $manager->get_tokens()->validate_blog_token();
+			if ( true !== $check ) {
+				$this->output->error( __( 'The site already has connection data.', 'woocommerce-fraud-protection' ) . ' ' . self::describe_failed_check( $check ) );
+				return;
+			}
+
 			$this->output->success(
 				sprintf(
 					/* translators: %d: WordPress.com site ID. */
@@ -185,6 +193,13 @@ class ConnectionCommands {
 			return;
 		}
 
+		// Connection data supplied by the hosting environment takes priority over the data that was just stored.
+		$check = $manager->get_tokens()->validate_blog_token();
+		if ( true !== $check ) {
+			$this->output->error( __( 'The site was registered with WordPress.com, but the connection may not work.', 'woocommerce-fraud-protection' ) . ' ' . self::describe_failed_check( $check ) );
+			return;
+		}
+
 		$this->output->success(
 			sprintf(
 				/* translators: %d: WordPress.com site ID. */
@@ -222,15 +237,22 @@ class ConnectionCommands {
 			return;
 		}
 
+		// Disconnecting would revoke the token at WordPress.com, and leave the site using it.
+		$external_source = self::describe_external_source();
+		if ( ! is_null( $external_source ) ) {
+			$this->output->error( __( 'Nothing was changed.', 'woocommerce-fraud-protection' ) . ' ' . $external_source );
+			return;
+		}
+
 		if ( $is_connected ) {
 			$this->warn_about_disconnecting( $manager );
 			$this->output->confirm( __( 'Disconnect the site for all plugins and users?', 'woocommerce-fraud-protection' ), $assoc_args );
 
 			$manager->disconnect_site();
 
-			// A filter can keep the tokens, and the JETPACK_BLOG_TOKEN constant provides one that can't be deleted.
+			// Filters can keep the tokens or supply others.
 			if ( $manager->is_connected() ) {
-				$this->output->error( __( 'The site is still connected. Its connection may be set by the JETPACK_BLOG_TOKEN constant or protected by another plugin.', 'woocommerce-fraud-protection' ) );
+				$this->output->error( __( 'The site still has connection data. Another plugin or the hosting environment may be protecting it.', 'woocommerce-fraud-protection' ) );
 				return;
 			}
 		} else {
@@ -251,7 +273,7 @@ class ConnectionCommands {
 			return;
 		}
 
-		$this->output->success( __( 'The connection was removed from this site. Run "wp wc fraud-protection connection create --user=<admin>" to connect it again.', 'woocommerce-fraud-protection' ) );
+		$this->output->success( __( 'The connection was removed from this site. Run "wp --user=<admin> wc fraud-protection connection create" to connect it again.', 'woocommerce-fraud-protection' ) );
 	}
 
 	/**
@@ -271,19 +293,11 @@ class ConnectionCommands {
 		}
 
 		$status = self::STATUS_NOT_CONNECTED;
-		$notice = __( 'The site is not connected, so payment attempts are not analyzed. Run "wp wc fraud-protection connection create --user=<admin>" to connect it.', 'woocommerce-fraud-protection' );
+		$notice = __( 'The site is not connected, so payment attempts are not analyzed. Run "wp --user=<admin> wc fraud-protection connection create" to connect it.', 'woocommerce-fraud-protection' );
 		if ( $manager->is_connected() ) {
 			$check  = $manager->get_tokens()->validate_blog_token();
 			$status = true === $check ? self::STATUS_CONNECTED : self::STATUS_UNCONFIRMED;
-			$notice = is_wp_error( $check )
-				? sprintf(
-					/* translators: %s: Error message. */
-					__( 'The connection could not be checked with WordPress.com. %s', 'woocommerce-fraud-protection' ),
-					$check->get_error_message()
-				)
-				// Before Jetpack Connection 9.8, false also means that the request failed.
-				: __( 'WordPress.com did not confirm that the connection works.', 'woocommerce-fraud-protection' );
-			$notice .= ' ' . __( 'Try again later. If the problem continues, "wp wc fraud-protection connection delete" followed by "connection create" replaces the connection, but it also affects other plugins and users.', 'woocommerce-fraud-protection' );
+			$notice = self::describe_failed_check( $check );
 		}
 
 		$site_id = self::get_site_id();
@@ -299,6 +313,48 @@ class ConnectionCommands {
 		if ( self::STATUS_CONNECTED !== $status ) {
 			$this->output->warning( $notice );
 		}
+	}
+
+	/**
+	 * Describe a connection check that didn't succeed, and what to do about it.
+	 *
+	 * @param mixed $check Result of the blog token check.
+	 * @return string
+	 */
+	private static function describe_failed_check( $check ): string {
+		$problem = is_wp_error( $check )
+			? sprintf(
+				/* translators: %s: Error message. */
+				__( 'The connection could not be checked with WordPress.com. %s', 'woocommerce-fraud-protection' ),
+				$check->get_error_message()
+			)
+			// Before Jetpack Connection 9.8, false also means that the request failed.
+			: __( 'WordPress.com did not confirm that the connection works.', 'woocommerce-fraud-protection' );
+
+		return $problem . ' ' . __( 'Try "wp wc fraud-protection connection status" again later.', 'woocommerce-fraud-protection' ) . ' ' . (
+			self::describe_external_source()
+			?? __( 'If the problem continues, "connection delete" followed by "connection create" replaces the connection, but it also affects other plugins and users.', 'woocommerce-fraud-protection' )
+		);
+	}
+
+	/**
+	 * Describe where the connection data comes from when it isn't the database, so that it can't be deleted.
+	 *
+	 * @return ?string The description, or null when the data comes from the database.
+	 */
+	private static function describe_external_source(): ?string {
+		// Available since Jetpack Connection 6.18.
+		if ( class_exists( External_Storage::class )
+			&& ! Constants::get_constant( 'JETPACK_EXTERNAL_STORAGE_DISABLED' )
+			&& ( ! is_null( External_Storage::get_value( 'id' ) ) || ! is_null( External_Storage::get_value( 'blog_token' ) ) ) ) {
+			return __( 'The hosting environment supplies the connection data, so these commands can\'t remove or replace it. Contact the host.', 'woocommerce-fraud-protection' );
+		}
+
+		if ( Constants::get_constant( 'JETPACK_BLOG_TOKEN' ) ) {
+			return __( 'The JETPACK_BLOG_TOKEN constant sets the connection token, so these commands can\'t remove or replace it.', 'woocommerce-fraud-protection' );
+		}
+
+		return null;
 	}
 
 	/**
@@ -345,7 +401,7 @@ class ConnectionCommands {
 			return true;
 		}
 
-		$this->output->error( __( 'Run this command as an administrator, with --user=<id|login|email>.', 'woocommerce-fraud-protection' ) );
+		$this->output->error( __( 'Run this command as an administrator, with --user=<id|login|email> before the command name: wp --user=<admin> wc fraud-protection connection ...', 'woocommerce-fraud-protection' ) );
 		return false;
 	}
 
