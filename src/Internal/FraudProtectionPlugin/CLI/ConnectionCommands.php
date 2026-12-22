@@ -210,7 +210,10 @@ class ConnectionCommands {
 			return;
 		}
 
-		if ( ! $manager->is_connected() ) {
+		// Jetpack keeps the site ID when it disconnects a site, so there can be an ID without a connection.
+		$is_connected = $manager->is_connected();
+		$site_id      = self::get_site_id();
+		if ( ! $is_connected && 0 === $site_id ) {
 			$this->output->success( __( 'The site is not connected, so there is nothing to disconnect.', 'woocommerce-fraud-protection' ) );
 			return;
 		}
@@ -219,19 +222,34 @@ class ConnectionCommands {
 			return;
 		}
 
-		$this->warn_about_disconnecting( $manager );
-		$this->output->confirm( __( 'Disconnect the site for all plugins and users?', 'woocommerce-fraud-protection' ), $assoc_args );
+		if ( $is_connected ) {
+			$this->warn_about_disconnecting( $manager );
+			$this->output->confirm( __( 'Disconnect the site for all plugins and users?', 'woocommerce-fraud-protection' ), $assoc_args );
 
-		$manager->disconnect_site();
+			$manager->disconnect_site();
 
-		// A filter can keep the tokens, and the JETPACK_BLOG_TOKEN constant provides one that can't be deleted.
-		if ( $manager->is_connected() ) {
-			$this->output->error( __( 'The site is still connected. Its connection may be set by the JETPACK_BLOG_TOKEN constant or protected by another plugin.', 'woocommerce-fraud-protection' ) );
-			return;
+			// A filter can keep the tokens, and the JETPACK_BLOG_TOKEN constant provides one that can't be deleted.
+			if ( $manager->is_connected() ) {
+				$this->output->error( __( 'The site is still connected. Its connection may be set by the JETPACK_BLOG_TOKEN constant or protected by another plugin.', 'woocommerce-fraud-protection' ) );
+				return;
+			}
+		} else {
+			$this->output->confirm(
+				sprintf(
+					/* translators: %d: WordPress.com site ID. */
+					__( 'The site is not connected, but it still has the site ID of an earlier connection (%d). Remove it?', 'woocommerce-fraud-protection' ),
+					$site_id
+				),
+				$assoc_args
+			);
 		}
 
-		// Jetpack keeps the site ID. Without it, the plugin stops loading its scripts and calling the service.
+		// Without the site ID, the plugin stops loading its scripts and calling the service.
 		\Jetpack_Options::delete_option( 'id' );
+		if ( 0 !== self::get_site_id() ) {
+			$this->output->error( __( 'The site is disconnected, but its site ID could not be removed. Run this command again to retry.', 'woocommerce-fraud-protection' ) );
+			return;
+		}
 
 		$this->output->success( __( 'The connection was removed from this site. Run "wp wc fraud-protection connection create --user=<admin>" to connect it again.', 'woocommerce-fraud-protection' ) );
 	}

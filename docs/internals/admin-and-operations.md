@@ -139,7 +139,7 @@ The data commands follow the merchant-facing gate, like the settings pages that 
 How they behave:
 
 - `ConnectionCommands` implements the `connection` commands. Their names don't mention Jetpack, so that they stay valid if other kinds of connection are added; `status` reports the kind in `type`. They get the connection manager through `LegacyProxy`, so the tests can replace it. `status` always exits with success; scripts read `--field=status`.
-- To replace an `unconfirmed` connection, run `connection delete` and then `connection create`, because `create` keeps existing connection data. Jetpack ignores whether WordPress.com accepted the disconnection and removes the local tokens anyway; `delete` then removes the site ID too. User connections aren't restored.
+- To replace an `unconfirmed` connection, run `connection delete` and then `connection create`, because `create` keeps existing connection data. Jetpack ignores whether WordPress.com accepted the disconnection and removes the local tokens anyway; `delete` then removes the site ID too, also when it was left by an earlier disconnection. User connections aren't restored.
 - `PaymentAttemptsCommands` and `CustomRulesCommands` implement the data commands, with `CommandOutput` for the shared parts. They call WP-CLI through `LegacyProxy`, so the tests can intercept it.
 - Each data command checks `SchemaManager::is_schema_installed()` first, and fails with a pointer to `database install` when it isn't installed.
 - Lists accept `--fields`, `--field`, `--orderby`, `--order` (default `desc`), `--limit` (default 20) and `--format` (`table`, `csv`, `json`, `yaml`, `ids` or `count`, which ignores `--limit`). `get` accepts `table`, `json` and `yaml`. Times are in UTC.

@@ -408,6 +408,37 @@ class ConnectionCommandsTest extends FraudProtectionUnitTestCase {
 	}
 
 	/**
+	 * @testdox Removes the site ID left by an earlier connection, without disconnecting the site again.
+	 */
+	public function test_delete_removes_leftover_site_id(): void {
+		$this->log_in_as( 'administrator' );
+		\Jetpack_Options::update_option( 'id', 12345 );
+		$this->manager->method( 'is_connected' )->willReturn( false );
+		$this->manager->expects( $this->never() )->method( 'disconnect_site' );
+
+		$this->assertTrue( self::run_command( fn() => $this->sut->delete( array(), array() ) ) );
+		$this->assertStringContainsString( '12345', $this->confirmed[0] );
+		$this->assertSame( array( 'success' ), array_column( $this->output, 0 ) );
+		$this->assertFalse( \Jetpack_Options::get_option( 'id' ) );
+	}
+
+	/**
+	 * @testdox Exits with an error when the site ID can't be removed.
+	 */
+	public function test_delete_reports_remaining_site_id(): void {
+		$this->log_in_as( 'administrator' );
+		$this->given_connection();
+		$keep_value = fn( $value, $old_value ) => $old_value;
+		add_filter( 'pre_update_option_jetpack_options', $keep_value, 10, 2 );
+
+		$completed = self::run_command( fn() => $this->sut->delete( array(), array( 'yes' => true ) ) );
+		remove_filter( 'pre_update_option_jetpack_options', $keep_value );
+
+		$this->assertFalse( $completed );
+		$this->assertStringContainsString( 'site ID could not be removed', end( $this->output )[1] );
+	}
+
+	/**
 	 * Set up a connection used by two plugins and the current user.
 	 *
 	 * @param bool $remains Whether the site is still connected after disconnecting it.
