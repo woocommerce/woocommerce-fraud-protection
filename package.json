@@ -95,6 +95,9 @@
 		]
 	},
 	"overrides": {
+		"@wordpress/e2e-test-utils-playwright": {
+			"lighthouse": "^13.4.1"
+		},
 		"copy-webpack-plugin": {
 			"serialize-javascript": "^7.0.3"
 		},
@@ -113,6 +116,7 @@
 	},
 	"pnpm": {
 		"overrides": {
+			"@wordpress/e2e-test-utils-playwright>lighthouse": "^13.4.1",
 			"copy-webpack-plugin>serialize-javascript": "^7.0.3",
 			"faye-websocket>websocket-driver": "^0.8.0",
 			"markdownlint-cli>minimatch": "^3.1.3",
